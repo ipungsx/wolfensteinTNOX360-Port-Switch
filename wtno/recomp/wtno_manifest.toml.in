@@ -1,0 +1,26 @@
+# ReXGlue v0.10.0 manifest for Wolfenstein: The New Order (Xbox 360, retail default.xex from Disc 1,
+# sha256 40b5b8d2...ff91151). tools/codegen.sh fills in the paths.
+
+[project]
+name = "wtno"
+sdk_version = "0.10.0"
+game_root = "@GAME@"
+
+[entrypoint]
+file_path = "@XEX@"
+out_directory_path = "generated/default"
+includes = ["wtno_functions.toml", "wtno_leaf_functions.toml"]
+# The CRT's setjmp/longjmp, replaced by the runtime's ppc_setjmp/ppc_longjmp (the same CRT layout as condemned-nx:
+# setjmp saves f14-f31 at 0, r13-r31 at 152; longjmp restores them through r7 = r3).
+setjmp_address = 0x830DA930
+longjmp_address = 0x830D87B0
+
+# XAPI fibers (statically linked xapilib): the guest SwitchToFiber saves registers and swaps r1, which recompiled
+# code cannot do; the SDK's rexcrt hooks switch host fibers instead. Context size 0xA50 and field layout (fiber_data,
+# stack_alloc_base, stack_base, stack_limit, lr at 0x1C, r1 at 0x30) match X_FIBER_CONTEXT.
+[entrypoint.rexcrt]
+ConvertThreadToFiber = 0x82F45CD8
+ConvertFiberToThread = 0x82F45D68
+CreateFiber = 0x82F45DB8
+DeleteFiber = 0x82F45E98
+SwitchToFiber = 0x82F45EF8

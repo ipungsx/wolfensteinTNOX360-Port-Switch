@@ -1,0 +1,5 @@
+# Functions the analysis missed.
+[functions]
+# SwitchToFiber's body (tail-branched from the 0x82F45EF8 thunk; replaced by the rexcrt hook, kept so the branch
+# resolves). Ends with a tail branch to the KeSetCurrentStackPointers thunk.
+0x82F4E040 = { size = 0x40C }
