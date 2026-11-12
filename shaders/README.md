@@ -3,10 +3,10 @@
 The shader toolchain. Dead Space 2's shaders are Xbox 360 (Xenos) microcode in containers of the 2008 format. The
 console dumps every container the game creates (`shaders_dump/{vs,ps}_<xxh3>.bin`, by
 `deadspace2/src/ds2_shader_dump.cpp`); these tools translate them on the PC, ahead of time, into a SPIR-V library,
-`cco_shaders.dslib`, and optionally a DKSH cache, `shadercache_dksh.bin`, which the deko3d renderer loads at startup.
+`wtno_shaders.dslib`, and optionally a DKSH cache, `shadercache_dksh.bin`, which the deko3d renderer loads at startup.
 
 ```sh
-shaders/build_library.sh <shaders_dump> <out>          # -> <out>/cco_shaders.dslib
+shaders/build_library.sh <shaders_dump> <out>          # -> <out>/wtno_shaders.dslib
 DKSH=1 shaders/build_library.sh <shaders_dump> <out>   # also <out>/shadercache_dksh.bin
 ```
 
@@ -24,7 +24,7 @@ number of parallel DXC processes. Besides the library, `<out>` gets the HLSL and
    dxc -spirv -T ps_6_6|vs_6_6 -E main -HV 2021 -fspv-target-env=vulkan1.2 -fvk-use-dx-layout -Werror=parameter-usage
    spirv-val --target-env vulkan1.2 --scalar-block-layout
    ```
-3. **`ds_empaquetar`** ("pack"): the containers that compiled and their SPIR-V -> `cco_shaders.dslib`, then checks
+3. **`ds_empaquetar`** ("pack"): the containers that compiled and their SPIR-V -> `wtno_shaders.dslib`, then checks
    that every container is found in the result.
 4. **`ds_dksh`** (only with `DKSH=1`): the library -> DKSH cache, the way the console would compile it
    (SPIR-V -> GLSL with SPIRV-Cross -> DKSH with uam).

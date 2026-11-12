@@ -111,10 +111,12 @@ void PrepararDatosInstalados() {
 std::filesystem::path CarpetaInicial(const std::filesystem::path& carpeta_programa) {
   std::lock_guard lock(g_cerrojo);
   g_programa = carpeta_programa;
+  // game/discN, or discN straight next to the NRO.
   const auto juego = carpeta_programa / "game";
   for (uint32_t n = 1; n <= kDiscos; ++n) {
-    const auto c = juego / ("disc" + std::to_string(n));
-    if (EsDisco(c, n)) g_carpeta[n] = c;
+    for (const auto& c : {juego / ("disc" + std::to_string(n)), carpeta_programa / ("disc" + std::to_string(n))}) {
+      if (g_carpeta[n].empty() && EsDisco(c, n)) g_carpeta[n] = c;
+    }
   }
   uint32_t n = LeerActual();
   if (n < 1 || n > kDiscos || g_carpeta[n].empty()) {
@@ -129,6 +131,15 @@ std::filesystem::path CarpetaInicial(const std::filesystem::path& carpeta_progra
   }
   std::error_code ec;
   if (std::filesystem::is_regular_file(juego / "default.xex", ec)) return juego;  // one folder, no swaps
+  // Nothing found: say where it was looked for (the SDK only reports a missing game_data_root).
+  std::string vistos;
+  for (uint32_t i = 1; i <= kDiscos; ++i) {
+    for (const auto& c : {juego / ("disc" + std::to_string(i)), carpeta_programa / ("disc" + std::to_string(i))}) {
+      vistos += "\n  " + c.string() + (std::filesystem::is_directory(c, ec) ? " (folder there, but no default.xex + dvd" +
+                                          std::to_string(i) + ".discid inside)" : " (no folder)");
+    }
+  }
+  REXLOG_ERROR("wtno: no disc found. Looked for:{}", vistos);
   return {};
 }
 

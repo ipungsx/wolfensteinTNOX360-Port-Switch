@@ -2,7 +2,7 @@
 //
 // ZL + ZR + Minus opens it over the game; the deko3d presenter paints it (sdk-patches/0012 and 0024: no ImGui, which
 // would move presentation to the UI thread) and while it is open the game sees the controller idle. Up / Down choose
-// the row, Left / Right change it (felt at once where the renderer can), A saves to cco_opciones.toml next to the NRO,
+// the row, Left / Right change it (felt at once where the renderer can), A saves to wtno_opciones.toml next to the NRO,
 // B closes. The GPU clock and the texture filtering are read when the game starts, so they apply at the next start.
 
 #include "cco_menu.h"
@@ -149,7 +149,7 @@ Estado& ElEstado() {
   return e;
 }
 
-std::filesystem::path Fichero() { return rex::filesystem::GetExecutableFolder() / "cco_opciones.toml"; }
+std::filesystem::path Fichero() { return rex::filesystem::GetExecutableFolder() / "wtno_opciones.toml"; }
 
 std::string Relleno(std::string s, size_t ancho) {
   if (s.size() < ancho) s.append(ancho - s.size(), ' ');

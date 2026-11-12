@@ -316,7 +316,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       if (hide_glow_) REXLOG_INFO("[gpu] sin_resplandor.flag: lamp glows and coronas are not drawn");
     }
     // Before the game creates its shaders (the create hooks look the containers up in it).
-    cco::shaders::Global().Cargar(rex::filesystem::GetExecutableFolder() / "cco_shaders.dslib");
+    cco::shaders::Global().Cargar(rex::filesystem::GetExecutableFolder() / "wtno_shaders.dslib");
 #endif
     last_report_ = Clock::now();
     vblank_thread_ = rex::system::object_ref<rex::system::XHostThread>(new rex::system::XHostThread(

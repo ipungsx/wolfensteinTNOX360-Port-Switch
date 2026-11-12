@@ -118,7 +118,7 @@ Skrip ini menerapkan patch SDK di `wtno/sdk-patches/` secara berurutan, lalu mem
 DXC=/path/ke/dxc VAL=/path/ke/spirv-val DKSH=1 shaders/build_library.sh <folder shaders_dump> shaders_out
 ```
 
-Hasilnya adalah `shaders_out/cco_shaders.dslib` dan `shaders_out/shadercache_dksh.bin`. Shader yang gagal
+Hasilnya adalah `shaders_out/wtno_shaders.dslib` dan `shaders_out/shadercache_dksh.bin`. Shader yang gagal
 diterjemahkan dicatat di `shaders_out/err/`.
 
 ## Langkah 6. Kartu SD
@@ -126,7 +126,7 @@ diterjemahkan dicatat di `shaders_out/err/`.
 ```
 sdmc:/switch/wtno-nx/
     wtno-nx.nro              wtno/out/sw/wtno.nro, diganti namanya
-    cco_shaders.dslib        dari langkah 5
+    wtno_shaders.dslib        dari langkah 5
     shadercache_dksh.bin     dari langkah 5
     game/
         disc1/   default.xex  dvd1.discid  base/  virtualtextures/
@@ -134,6 +134,8 @@ sdmc:/switch/wtno-nx/
         disc3/   default.xex  dvd3.discid  base/  virtualtextures/
         disc4/   default.xex  dvd4.discid  base/  virtualtextures/
 ```
+
+Folder `disc1` sampai `disc4` juga boleh diletakkan langsung di samping NRO (tanpa folder `game/`).
 
 Program menulis sendiri:
 
@@ -172,7 +174,7 @@ tertulis ke `shaders_dump/`, yang bisa langsung dipakai di langkah 5.
 
 ## Menu pengaturan grafis
 
-Tekan **ZL + ZR + Minus** saat bermain. Pilihan disimpan di `cco_opciones.toml`. Pengaturan lanjutan ada di
+Tekan **ZL + ZR + Minus** saat bermain. Pilihan disimpan di `wtno_opciones.toml`. Pengaturan lanjutan ada di
 `wtno.toml` di samping NRO, dengan format `nama = nilai`.
 
 ## Log dan diagnostik
@@ -195,4 +197,4 @@ Dengan `switch_atajos_depuracion = true` di `wtno.toml`, **ZL + ZR + kiri** mere
 | `wtno: no game found` | Folder `game/disc1` sampai `game/disc4` belum ada di samping NRO |
 | `the game asks for disc N, which is not in game/discN` | Folder disc tersebut belum disalin |
 | Tidak restart sendiri setelah ganti disc | NRO dibuka dari Album. Buka lewat game sambil menahan R |
-| Layar hitam setelah langkah 6 | `cco_shaders.dslib` dan `shadercache_dksh.bin` belum ada di samping NRO |
+| Layar hitam setelah langkah 6 | `wtno_shaders.dslib` dan `shadercache_dksh.bin` belum ada di samping NRO |

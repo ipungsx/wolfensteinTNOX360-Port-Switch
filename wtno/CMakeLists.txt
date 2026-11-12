@@ -50,7 +50,7 @@ endif()
 target_include_directories(wtno PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
                            ${REXSDK_DIR}/thirdparty/xxHash)
 
-set(CCO_VERSION "0.3.0")
+set(CCO_VERSION "0.3.1")
 execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 OUTPUT_VARIABLE CCO_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT CCO_COMMIT)
@@ -73,7 +73,7 @@ if(REXGLUE_PLATFORM_SWITCH)
     message(STATUS "wtno: icon ${CCO_ICON}")
     rexglue_switch_add_nro(wtno
         NAME "Wolfenstein: The New Order"
-        AUTHOR "wtno-nx"
+        AUTHOR "ipungsx"
         VERSION "${CCO_VERSION}"
         ICON "${CCO_ICON}")
 endif()

@@ -49,7 +49,7 @@ std::atomic<uint32_t> g_written{0};
 std::atomic<uint32_t> g_rejected{0};
 
 // `missing`: the library has no entry for it, or there is no library at all. Those are always written: without
-// cco_shaders.dslib next to the NRO the first start dumps the game's whole set (it creates every shader at startup),
+// wtno_shaders.dslib next to the NRO the first start dumps the game's whole set (it creates every shader at startup),
 // which is how a player makes the library from their own copy (INSTALL.md). The rest only with cco_shader_dump.
 void Dump(uint8_t* base, uint32_t address, const char* stage, bool missing) {
   if (!address || !(missing || REXCVAR_GET(cco_shader_dump))) return;
