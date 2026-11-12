@@ -1212,7 +1212,7 @@ void ShaderRecompiler::printDeko3dConstants(const ConstantTableContainer* consta
 // x = storage buffer | format << 8 | signed << 16 | integer << 17, y = offset, z = stride (bytes), w = g_InputRemap
 // code. The buffers hold the guest's words in host order (the renderer swaps them as vertex buffers): each format's
 // first component is in the low bits of its word, as the vertex attributes read them.
-static const char* const kLecturaManualHlsl = R"(struct DsBloqueLecturas { uint4 v[16]; };
+static const char* const kLecturaManualHlsl = R"(struct DsBloqueLecturas { uint4 v[32]; };
 [[vk::binding(3, 4)]] ConstantBuffer<DsBloqueLecturas> g_UboLecturas;
 [[vk::binding(0, 5)]] ByteAddressBuffer g_VerticesB0;
 [[vk::binding(1, 5)]] ByteAddressBuffer g_VerticesB1;
