@@ -90,44 +90,32 @@ Perintah ini membuat ikon Homebrew Menu dari gambar judul resmi di `default.xex`
 `wtno/assets/icon.jpg`, yang juga tidak pernah masuk ke repositori. Tanpa langkah ini, NRO memakai ikon netral
 `wtno/res/icon.jpg`.
 
-## Langkah 3. Toolchain Switch dan NRO
+## Langkah 3. Driver Vulkan, SDK dan NRO
 
-Pasang devkitPro: `sudo dkp-pacman -S switch-dev deko3d` (lihat https://devkitpro.org/wiki/Getting_Started).
-Apabila devkitpro.org tidak dapat diakses dari jaringan Anda, `toolchain/build_devkita64.sh` mengunduh sumber dari
-GitHub dan membangun devkitA64, lalu `toolchain/build_libnx.sh` membangun libnx, deko3d dan switch-tools.
-
-```
-wtno/tools/build_linux.sh
-```
-
-Skrip ini menerapkan patch SDK di `wtno/sdk-patches/` secara berurutan, lalu membangun program. Hasilnya adalah
-`wtno/out/sw/wtno.nro`.
-
-## Langkah 4. Mengambil shader dari konsol
-
-1. Siapkan kartu SD seperti di langkah 6, tanpa berkas pustaka shader.
-2. Buka sebuah game sambil **menahan tombol R** untuk masuk Homebrew Menu dalam mode *title takeover*, lalu pilih
-   **Wolfenstein: The New Order**. Jangan dari Album: memorinya tidak cukup, dan restart otomatis saat ganti disc
-   membutuhkan Homebrew Loader.
-3. Layar hitam pada tahap ini wajar karena belum ada shader. Tunggu beberapa menit, lalu tutup dengan tombol HOME.
-4. Salin folder `sdmc:/switch/wtno-nx/shaders_dump/` ke komputer.
-
-## Langkah 5. Pustaka shader
+Pasang devkitPro (devkitA64 dan libnx; https://devkitpro.org/wiki/Getting_Started). Apabila devkitpro.org tidak
+dapat diakses, `toolchain/build_devkita64.sh` dan `toolchain/build_libnx.sh` membangunnya dari sumber di GitHub.
+Kebutuhan lain di Ubuntu 24.04: `cmake ninja-build python3 git meson python3-mako llvm-15-dev libllvmspirvlib-15-dev
+libclc-15-dev libclang-15-dev clang`, Rust (`rustup`, beserta `bindgen-cli` dan `cbindgen` dari `cargo install`).
 
 ```
-DXC=/path/ke/dxc VAL=/path/ke/spirv-val DKSH=1 shaders/build_library.sh <folder shaders_dump> shaders_out
+bash wtno/tools/build_switch.sh
 ```
 
-Hasilnya adalah `shaders_out/wtno_shaders.dslib` dan `shaders_out/shadercache_dksh.bin`. Shader yang gagal
-diterjemahkan dicatat di `shaders_out/err/`.
+Skrip ini, tanpa Docker:
+
+1. membangun driver Mesa/NVK untuk Horizon (mesa-switch beserta patch di `patches/mesa-switch/`) ke `sdk/nvk/lib/`,
+   termasuk zlib, expat, zstd untuk Switch dan pustaka standar Rust aarch64 bila belum ada;
+2. menyiapkan ReXGlue 0.10.0 seperti yang dipin F.E.A.R. NX (`patches/native-vulkan/`), lalu patch proyek ini di
+   `wtno/sdk-patches/`;
+3. membangun `wtno/out/sw/wtno.nro`.
+
+Tidak ada lagi langkah pengambilan shader: shader game diterjemahkan ke SPIR-V saat game berjalan.
 
 ## Langkah 6. Kartu SD
 
 ```
 sdmc:/switch/wtno-nx/
     wtno-nx.nro              wtno/out/sw/wtno.nro, diganti namanya
-    wtno_shaders.dslib        dari langkah 5
-    shadercache_dksh.bin     dari langkah 5
     game/
         disc1/   default.xex  dvd1.discid  base/  virtualtextures/
         disc2/   default.xex  dvd2.discid  base/  virtualtextures/
@@ -142,9 +130,11 @@ Program menulis sendiri:
 | Berkas | Isi |
 |---|---|
 | `wtno_disco.txt` | Disc yang sedang "ada di baki". Hapus untuk mulai lagi dari Disc 1 |
-| `wtno_relanzar.bin` | Catatan sementara saat game menjalankan ulang dirinya setelah ganti disc. Dihapus otomatis |
+| `wtno_relanzar.bin` | Catatan sementara saat game menjalankan ulang dirinya setelah ganti disc. Setelah dibaca menjadi `wtno_relanzar.last` |
 | `game/disc1/version.txt` | Penanda 4 byte bahwa data Disc 1 "terinstal" (lihat bagian Ganti disc) |
-| `wtno/` | Profil dan data simpanan |
+| `userdata/` | Profil dan data simpanan |
+| `cache/` | Cache pipeline Vulkan; shader yang baru pertama kali muncul dikompilasi lalu disimpan di sini |
+| `wtno-nx.toml` | Pengaturan (opsional), format `nama = nilai` |
 
 ## Instalasi Disc 1 dan ganti disc
 
@@ -162,31 +152,28 @@ karena thread game masih hidup saat NRO berikutnya dimuat ke proses yang sama, s
 
 ## Uji di PC (Linux)
 
-Kode game yang sama bisa dibangun untuk Linux (renderer Vulkan dari SDK, tanpa deko3d) untuk menguji booting,
-disc, dan pengambilan shader tanpa konsol:
+Program yang sama, dengan renderer Vulkan yang sama, bisa dibangun untuk Linux (`wtno/sdk-patches/0002` hanya
+berpengaruh di desktop):
 
 ```
 cmake -S wtno -B wtno/out/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 \
-  -DCMAKE_CXX_COMPILER=clang++-19 -DREXSDK_DIR=$PWD/sdk -DCCO_GEN_DIR=$PWD/wtno/recomp/generated/default
-cmake --build wtno/out/linux
+  -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_C_FLAGS=-march=x86-64-v2 -DCMAKE_CXX_FLAGS=-march=x86-64-v2 \
+  -DREXSDK_DIR=$PWD/third_party/rexglue-sdk -DREXGLUE_GPU_XENOS_EXPORT_ALL=ON
+cmake --build wtno/out/linux --target wtno
 ```
 
 Letakkan `wtno`, `librexruntime.so` dan `librexgpu-xenos.so` di samping folder `game/`, lalu jalankan
-`./wtno --mnk_mode=true` (keyboard sebagai kontroler: Space = A, Return = Start). Shader yang dibuat game
-tertulis ke `shaders_dump/`, yang bisa langsung dipakai di langkah 5.
-
-## Menu pengaturan grafis
-
-Tekan **ZL + ZR + Minus** saat bermain. Pilihan disimpan di `wtno_opciones.toml`. Pengaturan lanjutan ada di
-`wtno.toml` di samping NRO, dengan format `nama = nilai`.
+`./wtno --mnk_mode=true` (keyboard sebagai kontroler: Space = A, Return = Start). `--nx_renderer=xenos
+--gpu_plugin=xenos` memakai backend Xenos bawaan SDK sebagai pembanding. Setiap 10 detik log mencatat fps, jumlah
+draw, dan draw yang dilewati beserta alasannya (`nx_native_stats_seconds`).
 
 ## Log dan diagnostik
 
 Log ditulis ke `sdmc:/switch/wtno-nx/logs/`. Apabila menemukan masalah, sertakan folder tersebut beserta keterangan
 singkat tentang lokasi dan waktu kejadiannya.
 
-Dengan `switch_atajos_depuracion = true` di `wtno.toml`, **ZL + ZR + kiri** merekam satu frame secara lengkap, dan
-**ZL + ZR + bawah** menyimpan tangkapan layar ke `capturas/`.
+Pengaturan port dibuka dengan **L + R + kanan pada D-pad**. `nx_native_trace_output = true` di `wtno-nx.toml`
+menambahkan jejak renderer ke log.
 
 ## Jika ada masalah
 
@@ -195,9 +182,8 @@ Dengan `switch_atajos_depuracion = true` di `wtno.toml`, **ZL + ZR + kiri** mere
 | `Not an Xbox 360 disc image` | Image bukan XGD3 atau XISO, atau berkasnya rusak |
 | `no default.xex or dvdN.discid` | Image bukan disc Wolfenstein: The New Order |
 | `default.xex sha256 ... is not the retail one` | Versi disc berbeda. Ulangi langkah 2 dari XEX Anda |
-| `devkitA64 not found` / `deko3d not installed` | Langkah 3 belum selesai |
-| `sdk/ has changes that are not this patch series` | Kembalikan submodul dengan `git -C sdk checkout -- .`, lalu ulangi langkah 3 |
+| Gagal di bagian Mesa/NVK | Periksa paket LLVM 15, `bindgen`, dan pustaka Rust aarch64, lalu ulangi langkah 3 |
 | `wtno: no game found` | Folder `game/disc1` sampai `game/disc4` belum ada di samping NRO |
 | `the game asks for disc N, which is not in game/discN` | Folder disc tersebut belum disalin |
 | Keluar sendiri setelah ganti disc | Normal: buka wtno-nx lagi untuk melanjutkan di disc baru |
-| Layar hitam setelah langkah 6 | `wtno_shaders.dslib` dan `shadercache_dksh.bin` belum ada di samping NRO |
+| Efek atau objek hilang sesaat | Pipeline sedang dikompilasi; hasilnya disimpan di `cache/` |

@@ -26,6 +26,8 @@ generated/
 wtno/recomp/wtno_manifest.toml
 
 # --- Build output -------------------------------------------------------------
+third_party/
+sdk/
 out/
 build/
 *.nro
