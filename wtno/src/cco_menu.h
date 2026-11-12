@@ -10,7 +10,7 @@ class Runtime;
 
 namespace cco::menu {
 
-// The saved choices (cco_opciones.toml next to the NRO), applied over cco.toml. Called before the cvars are final:
+// The saved choices (wtno_opciones.toml next to the NRO), applied over cco.toml. Called before the cvars are final:
 // the GPU clock and the texture filtering only take effect at start.
 void CargarOpciones();
 

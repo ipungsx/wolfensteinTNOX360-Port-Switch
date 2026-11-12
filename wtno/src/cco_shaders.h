@@ -1,6 +1,6 @@
 // deadspace2 - the shader library on the console: which translated shader each IM_LOAD is.
 //
-// The library (cco_shaders.dslib next to the NRO) is the one shaders/ builds from shaders_dump/: each original
+// The library (wtno_shaders.dslib next to the NRO) is the one shaders/ builds from shaders_dump/: each original
 // container with its SPIR-V. Each entry becomes the rex::x360::EntradaShader the deko3d renderer draws with.
 //
 // Identification. A pixel shader arrives in the ring as it is in its container. A vertex shader does not: the
