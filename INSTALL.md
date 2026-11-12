@@ -153,9 +153,12 @@ Di Xbox 360, game menyalin data bersama Disc 1 (±6,5 GB) ke dua paket di hard d
 dibaca dari folder `game/disc1` (hanya-baca), dan program menulis `game/disc1/version.txt` (nilai 4) agar game
 menganggap instalasi sudah lengkap. Disc 1 karena itu harus tetap ada di kartu SD.
 
-Saat pindah bab, game meminta disc lain. Port ini langsung "memasukkan" folder disc yang diminta tanpa dialog,
-memberi tahu game bahwa pergantian selesai, dan saat game menjalankan ulang dirinya, NRO di-restart otomatis oleh
-Homebrew Loader dengan data peluncuran yang sama. Di log, baris `[disco]` dan `XamSwapDisc` menunjukkan alurnya.
+Saat pindah bab, game meminta disc lain. Port ini langsung "memasukkan" folder disc yang diminta tanpa dialog dan
+memberi tahu game bahwa pergantian selesai. Setelah itu game menjalankan ulang dirinya: di Switch, NRO menyimpan
+catatan relaunch (`wtno_relanzar.bin`), menampilkan pesan sistem, lalu keluar dengan bersih. **Buka wtno-nx lagi**,
+dan game melanjutkan di disc baru dengan data peluncurannya. Restart otomatis lewat Homebrew Loader tidak dipakai
+karena thread game masih hidup saat NRO berikutnya dimuat ke proses yang sama, sehingga crash. Di log, baris
+`[disco]` dan `XamSwapDisc` menunjukkan alurnya.
 
 ## Uji di PC (Linux)
 
@@ -196,5 +199,5 @@ Dengan `switch_atajos_depuracion = true` di `wtno.toml`, **ZL + ZR + kiri** mere
 | `sdk/ has changes that are not this patch series` | Kembalikan submodul dengan `git -C sdk checkout -- .`, lalu ulangi langkah 3 |
 | `wtno: no game found` | Folder `game/disc1` sampai `game/disc4` belum ada di samping NRO |
 | `the game asks for disc N, which is not in game/discN` | Folder disc tersebut belum disalin |
-| Tidak restart sendiri setelah ganti disc | NRO dibuka dari Album. Buka lewat game sambil menahan R |
+| Keluar sendiri setelah ganti disc | Normal: buka wtno-nx lagi untuk melanjutkan di disc baru |
 | Layar hitam setelah langkah 6 | `wtno_shaders.dslib` dan `shadercache_dksh.bin` belum ada di samping NRO |

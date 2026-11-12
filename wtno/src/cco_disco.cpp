@@ -22,8 +22,8 @@
 
 #if defined(__SWITCH__)
 #include <switch.h>
-extern "C" char** __system_argv;
-extern "C" int __system_argc;
+extern "C" u32 __nx_applet_exit_mode;
+extern "C" NX_NORETURN void __libnx_exit(int rc);
 #elif defined(__linux__)
 #include <unistd.h>
 #endif
@@ -93,14 +93,21 @@ void PrepararDatosInstalados() {
   auto* ks = REX_KERNEL_STATE();
   auto* contenido = ks->content_manager();
   const uint64_t xuid = ks->user_profile() ? ks->user_profile()->xuid() : 0;
-  for (const char* nombre : kPaquetes) {
+  // The game knows its packages by their display name, "Required Content N" (what it gives XamContentCreate when
+  // it installs): a folder without that header is listed under its file name, and the game installs again (on the
+  // console: the storage selector, a failed copy onto the read-only Disc 1, and a relaunch with
+  // "+xen_deviceRemoved 1").
+  for (int i = 0; i < 2; ++i) {
     rex::system::xam::XCONTENT_AGGREGATE_DATA datos;
+    datos.device_id = 1;
     datos.content_type = rex::system::XContentType::kSavedGame;
     datos.title_id = ks->title_id();
     datos.xuid = xuid;
-    datos.set_file_name(nombre);
+    datos.set_file_name(kPaquetes[i]);
+    datos.set_display_name(rex::path_to_utf16("Required Content " + std::to_string(i + 1)));
     const auto carpeta = contenido->ResolvePackagePath(xuid, datos);
     std::filesystem::create_directories(carpeta, ec);
+    contenido->WriteContentHeaderFile(xuid, datos);
   }
   g_preinstalado = true;
   REXLOG_INFO("[disco] Disc 1 game data served from {} (no install copy)", disco1.string());
@@ -239,17 +246,23 @@ extern "C" void rex_app_relaunch(const char* launch_path, const uint8_t* launch_
   REXLOG_INFO("[disco] the game relaunches {} on disc {} ({} bytes of launch data)", launch_path ? launch_path : "",
               cco::disco::Actual(), launch_data_size);
 #if defined(__SWITCH__)
-  if (envHasNextLoad() && __system_argc > 0 && __system_argv && __system_argv[0]) {
-    static char argv[1024];
-    std::snprintf(argv, sizeof(argv), "\"%s\"", __system_argv[0]);
-    if (R_SUCCEEDED(envSetNextLoad(__system_argv[0], argv))) {
-      REXLOG_INFO("[disco] restarting {}", __system_argv[0]);
-      rex::FlushLogging();
-      std::_Exit(0);
-    }
+  // A restart through the homebrew loader (envSetNextLoad + exit to hbloader) crashes here: the guest, GPU and audio
+  // threads outlive the NRO and the next one is loaded into the same process (see the SDK's ExitProcess). So the
+  // relaunch is kept in wtno_relanzar.bin, the system is told why, and the process ends the clean way (applet exit
+  // mode, as the SDK's HOME exit). Started again, wtno-nx goes on with the disc and the launch data of the record.
+  {
+    char mensaje[256];
+    std::snprintf(mensaje, sizeof(mensaje),
+                  "Wolfenstein: The New Order changes to Disc %u.\nStart wtno-nx again to continue.",
+                  cco::disco::Actual());
+    ErrorApplicationConfig c;
+    if (R_SUCCEEDED(errorApplicationCreate(&c, mensaje, nullptr))) errorApplicationShow(&c);
   }
-  REXLOG_ERROR("[disco] the homebrew loader cannot restart the program: start it again by hand (the swap is kept)");
+  REXLOG_INFO("[disco] relaunch saved; ending the process (start wtno-nx again to continue)");
   rex::FlushLogging();
+  std::fflush(nullptr);
+  __nx_applet_exit_mode = 1;
+  __libnx_exit(0);
 #elif defined(__linux__)
   // Desktop: the same restart, in place.
   static char exe[4096];
