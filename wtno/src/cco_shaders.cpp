@@ -15,10 +15,12 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <unordered_map>
 
+#include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/memory/utils.h>
 #include <rex/system/xmemory.h>
@@ -440,9 +442,40 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
       }
     }
     d.por_microcodigo.emplace(huella, elegido);
-    if (!elegido && d.avisos_cargas++ < kMaxAvisos) {
-      REXLOG_WARN("[shaders] unknown {} load: {} words at {:08X}", vertices ? "VS" : "PS", microcodigo.size(),
-                  fisica);
+    if (!elegido) {
+      // Diagnostics: the nearest shader of the library (whole words compared, fetches ignored) and the microcode
+      // itself in shaders_desconocidos/ next to the NRO (host-order words), once per microcode, up to 256 files.
+      uint32_t cercano = 0;
+      size_t mejor = SIZE_MAX;
+      size_t mismo_largo = 0;
+      for (const EntradaShader& e : d.entradas) {
+        if (e.vertices != vertices || e.microcodigo.size() != microcodigo.size()) continue;
+        ++mismo_largo;
+        size_t distintas = 0;
+        for (size_t w = 0; w < microcodigo.size(); ++w) distintas += microcodigo[w] != e.microcodigo[w];
+        if (distintas < mejor) {
+          mejor = distintas;
+          cercano = e.numero;
+        }
+      }
+      if (d.avisos_cargas++ < kMaxAvisos) {
+        REXLOG_WARN("[shaders] unknown {} load: {} words at {:08X}; {} of that length in the library{}", vertices ? "VS" : "PS",
+                    microcodigo.size(), fisica, mismo_largo,
+                    mismo_largo ? fmt::format(", nearest n{} with {} words differing", cercano, mejor) : std::string());
+      }
+      static uint32_t volcadas = 0;
+      if (volcadas < 256) {
+        ++volcadas;
+        std::error_code ec;
+        const auto carpeta = rex::filesystem::GetExecutableFolder() / "shaders_desconocidos";
+        std::filesystem::create_directories(carpeta, ec);
+        const auto nombre = fmt::format("{}_{:016x}_{}w_{:08x}_n{}_{}.bin", vertices ? "vs" : "ps", huella,
+                                        microcodigo.size(), fisica, cercano, mejor == SIZE_MAX ? 0 : mejor);
+        if (FILE* f = std::fopen((carpeta / nombre).string().c_str(), "wb")) {
+          std::fwrite(microcodigo.data(), 4, microcodigo.size(), f);
+          std::fclose(f);
+        }
+      }
     }
   }
   ++(parecido ? d.estadisticas.por_parecido

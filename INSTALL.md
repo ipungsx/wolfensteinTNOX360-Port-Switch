@@ -155,8 +155,8 @@ menganggap instalasi sudah lengkap. Disc 1 karena itu harus tetap ada di kartu S
 
 Saat pindah bab, game meminta disc lain. Port ini langsung "memasukkan" folder disc yang diminta tanpa dialog dan
 memberi tahu game bahwa pergantian selesai. Setelah itu game menjalankan ulang dirinya: di Switch, NRO menyimpan
-catatan relaunch (`wtno_relanzar.bin`), menampilkan pesan sistem, lalu keluar dengan bersih. **Buka wtno-nx lagi**,
-dan game melanjutkan di disc baru dengan data peluncurannya. Restart otomatis lewat Homebrew Loader tidak dipakai
+catatan relaunch (`wtno_relanzar.bin`) lalu keluar dengan bersih. **Buka wtno-nx lagi**, dan game melanjutkan di
+disc baru dengan data peluncurannya (tulisan "DISC N - CONTINUING" muncul beberapa detik di atas layar). Restart otomatis lewat Homebrew Loader tidak dipakai
 karena thread game masih hidup saat NRO berikutnya dimuat ke proses yang sama, sehingga crash. Di log, baris
 `[disco]` dan `XamSwapDisc` menunjukkan alurnya.
 

@@ -159,7 +159,7 @@ std::string Relleno(std::string s, size_t ancho) {
 void Pintar(const Estado& e) {
   const auto& filas = Filas();
   std::vector<std::string> lineas;
-  lineas.push_back("\x02" "CONDEMNED: CRIMINAL ORIGINS - SETTINGS");
+  lineas.push_back("\x02" "WOLFENSTEIN: THE NEW ORDER - SETTINGS");
   lineas.push_back("");
   for (size_t i = 0; i < filas.size(); ++i) {
     const Fila& f = filas[i];

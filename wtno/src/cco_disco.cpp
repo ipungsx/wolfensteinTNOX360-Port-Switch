@@ -11,6 +11,8 @@
 #include <rex/system/xam/user_profile.h>
 
 #include <array>
+#include <chrono>
+#include <thread>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +24,7 @@
 
 #if defined(__SWITCH__)
 #include <switch.h>
+#include <rex/ui/superposicion.h>
 extern "C" u32 __nx_applet_exit_mode;
 extern "C" NX_NORETURN void __libnx_exit(int rc);
 #elif defined(__linux__)
@@ -197,6 +200,15 @@ void Instalar() {
         ld.launch_data_present = !datos.empty();
         ld.launch_data = std::move(datos);
         REXLOG_INFO("[disco] relaunched on disc {} with {} bytes of launch data", cab[1], ld.launch_data.size());
+#if defined(__SWITCH__)
+        // Over the game's first frames: where it goes on (the overlay of the options menu, upper case only).
+        std::thread([disco = cab[1]] {
+          rex::ui::FijarSuperposicion({"\x02" "WOLFENSTEIN: THE NEW ORDER", "",
+                                       "DISC " + std::to_string(disco) + " - CONTINUING"});
+          std::this_thread::sleep_for(std::chrono::seconds(15));
+          rex::ui::FijarSuperposicion({});
+        }).detach();
+#endif
       }
     } else {
       REXLOG_WARN("[disco] {} is not a relaunch record: ignored", fichero.string());
@@ -248,16 +260,9 @@ extern "C" void rex_app_relaunch(const char* launch_path, const uint8_t* launch_
 #if defined(__SWITCH__)
   // A restart through the homebrew loader (envSetNextLoad + exit to hbloader) crashes here: the guest, GPU and audio
   // threads outlive the NRO and the next one is loaded into the same process (see the SDK's ExitProcess). So the
-  // relaunch is kept in wtno_relanzar.bin, the system is told why, and the process ends the clean way (applet exit
-  // mode, as the SDK's HOME exit). Started again, wtno-nx goes on with the disc and the launch data of the record.
-  {
-    char mensaje[256];
-    std::snprintf(mensaje, sizeof(mensaje),
-                  "Wolfenstein: The New Order changes to Disc %u.\nStart wtno-nx again to continue.",
-                  cco::disco::Actual());
-    ErrorApplicationConfig c;
-    if (R_SUCCEEDED(errorApplicationCreate(&c, mensaje, nullptr))) errorApplicationShow(&c);
-  }
+  // relaunch is kept in wtno_relanzar.bin and the process ends the clean way (applet exit mode, as the SDK's HOME
+  // exit), without an error dialog. Started again, wtno-nx goes on with the disc and the launch data of the record,
+  // and says so over the game for a few seconds (Instalar).
   REXLOG_INFO("[disco] relaunch saved; ending the process (start wtno-nx again to continue)");
   rex::FlushLogging();
   std::fflush(nullptr);
