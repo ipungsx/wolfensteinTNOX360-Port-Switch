@@ -416,6 +416,14 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
           for (const ElementoVertice& el : e.elementos) {
             for (size_t j = 0; j < 3; ++j) fetch[size_t(el.instruccion) * 3 + j] = true;
           }
+          // D3D also turns the ALU instructions that write an export the bound pixel shader never reads into a
+          // no-op (C8000000 00000000 02000000, seen on the 45-word VS at 0F39C000 against n272: its three last
+          // exports). The library shader keeps writing them, which the pixel shader ignores: not a difference.
+          for (size_t i = 0; i + 2 < microcodigo.size(); i += 3) {
+            if (microcodigo[i] == 0xC8000000u && microcodigo[i + 1] == 0 && microcodigo[i + 2] == 0x02000000u) {
+              fetch[i] = fetch[i + 1] = fetch[i + 2] = true;
+            }
+          }
           size_t distintas = 0;
           for (size_t w = 0; w < microcodigo.size() && distintas <= mejor; ++w) {
             if (fetch[w]) continue;
