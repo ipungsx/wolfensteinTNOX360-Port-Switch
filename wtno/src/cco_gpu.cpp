@@ -37,6 +37,7 @@
 #include <cstring>
 #include <deque>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -161,6 +162,25 @@ REXCVAR_DEFINE_BOOL(cco_perfil_pilas, true, "DS2",
                     "Crea logs/rex/perfil_pilas.flag al arrancar: el perfil de CPU muestrea las pilas de cada hilo "
                     "(rex_perfil.log), algo mas lento");
 #endif
+
+// Direct3D's own vertex shaders, loaded with IM_LOAD_IMMEDIATE (address 0, no container: shaders/d3d/). Their words as
+// the ring loads them (host order), so they are told apart from the game's by comparing the whole microcode.
+// The rectangle shader: pre-transformed position and a float4 per vertex (vs_d3d_rect27 of the library).
+static constexpr uint32_t kVsD3DRect[27] = {
+    0x30052003, 0x00001200, 0xC4000000, 0x00001005, 0x00001200, 0xC2000000, 0x00001006, 0x10071200, 0x22000000,
+    0x30081000, 0x00393A88, 0x00000007, 0x00080000, 0x40263688, 0x00000300, 0xC80F8000, 0x00000000, 0xE2000000,
+    0xC80F803E, 0x00000000, 0xE2010100, 0xC8000000, 0x00000000, 0xE2000000, 0x00000000, 0x00000000, 0x00000000};
+// The null shader: o0 = 0, oPos = (0, 0, 0, 1), no fetch.
+static constexpr uint32_t kVsD3DNulo[24] = {
+    0x00001003, 0x00001200, 0xC4000000, 0x00001004, 0x00001200, 0xC2000000, 0x00001005, 0x10061200,
+    0x22000000, 0xC8000000, 0x00000000, 0xE2000000, 0xC800C000, 0x00000000, 0xE2000000, 0xC888C03E,
+    0x00000000, 0xE2010100, 0xC8000000, 0x00000000, 0xE2000000, 0x00000000, 0x00000000, 0x00000000};
+static bool EsVsD3DRect(const std::vector<uint32_t>& m) {
+  return m.size() == 27 && std::equal(m.begin(), m.end(), kVsD3DRect);
+}
+static bool EsVsD3DNulo(const std::vector<uint32_t>& m) {
+  return m.size() == 24 && std::equal(m.begin(), m.end(), kVsD3DNulo);
+}
 
 namespace cco::gpu {
 namespace {
@@ -682,9 +702,22 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       dibujados = e.dibujados;
       rechazados = e.rechazados;
     }
-    REXLOG_INFO("[gpu] draws: {} geometry, {} sent to the renderer: {} drawn, {} rejected by it; skipped here: "
-                "{} without VS, {} without PS (the renderer logs each rejection cause once)",
-                geometria_, enviados_, dibujados, rechazados, sin_vs_, sin_ps_);
+    REXLOG_INFO("[gpu] draws: {} geometry, {} sent to the renderer: {} drawn, {} rejected by it; {} emulated as "
+                "clears; {} Direct3D null draws (no pixel on the console); skipped here: {} without VS, {} without PS",
+                geometria_, enviados_, dibujados, rechazados, clears_, nulos_d3d_, sin_vs_, sin_ps_);
+    // Every draw that does not reach the image, by reason: the renderer's rejection causes and each unidentified
+    // vertex shader with its draw count (0 of both is the goal: nothing left out).
+    if (destinos_) {
+      const rex::x360::EstadisticasDibujos e = destinos_->EstadisticasDeDibujos();
+      std::string causas;
+      for (const auto& [causa, veces] : e.causas) causas += fmt::format(" {}x{}", causa, veces);
+      std::string vs;
+      for (const auto& [key, c] : sin_vs_por_microcodigo_) {
+        vs += fmt::format(" [{:016X} {}w tipo {}{}: {}]", key, c.palabras, c.tipo, c.msaa ? " msaa" : "", c.veces);
+      }
+      REXLOG_INFO("[gpu] draws left out: renderer causes (cause x draws):{}; VS not identified:{}",
+                  causas.empty() ? " none" : causas, vs.empty() ? " none" : vs);
+    }
 #endif
   }
 
@@ -1249,7 +1282,10 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     // way, its inside through the multisampled alias and its edges as up to four thin rectangles here; those were
     // left out, and the boxes kept dark outlines.
     const uint32_t initiator = Register(g::XE_GPU_REG_VGT_DRAW_INITIATOR);
-    const bool clear_8701 = !vs_ && !msaa && (initiator & 0x3F) == 8 && REXCVAR_GET(cco_borrado_rectangulo) &&
+    // D3D's own rectangle VS (vs_d3d_rect27, shaders/d3d/) is in the library now so that its other draws are drawn:
+    // for the clear shapes below it still counts as Direct3D's, as when it was not identified.
+    const bool vs_d3d = !vs_ || EsVsD3DRect(vs_microcode_);
+    const bool clear_8701 = vs_d3d && !msaa && (initiator & 0x3F) == 8 && REXCVAR_GET(cco_borrado_rectangulo) &&
                             (Register(g::XE_GPU_REG_RB_MODECONTROL) & 0x7) == 4 &&
                             (Register(g::XE_GPU_REG_RB_DEPTHCONTROL) & 0xFFFF) == 0x8701 &&
                             LeerBorradoD3D(initiator >> 16);
@@ -1271,7 +1307,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     // slices are added up (ONE + ONE). Left uncleared it kept the low-resolution scene drawn there just before, and the
     // light's box (drawn over the scene with that target) showed the scene again as a flat grey pane: the square
     // "light shadows" of 0.1.9. Their color is black: the clear shader's c0 held leftovers (white with any alpha).
-    const bool clear_xdk2005 = !vs_ && REXCVAR_GET(cco_borrado_xdk2005) && (initiator & 0x3F) == 8 &&
+    const bool clear_xdk2005 = vs_d3d && REXCVAR_GET(cco_borrado_xdk2005) && (initiator & 0x3F) == 8 &&
                                (initiator >> 16) == 3 &&
                                (dc16 == 0x8777 || dc16 == 0x8701 ||
                                 (dc16 == 0x0000 && (Register(g::XE_GPU_REG_RB_MODECONTROL) & 0x7) == 4));
@@ -1280,18 +1316,33 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       EmulateClear(0, dc16 == 0x8701, true);
       return;
     }
-    if (!vs_ && ((msaa && (Register(g::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR) & 0x3FFF) >= 0x2000) || rect_clear ||
+    if (vs_d3d && ((msaa && (Register(g::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR) & 0x3FFF) >= 0x2000) || rect_clear ||
                  clear_8701)) {
       if (draw_tracing_) DrawTraceLine(true, "Direct3D clear, emulated");
       EmulateClear(msaa);
       return;
     }
     FlushDeferredClears(true);  // a clear waiting for this draw: inside its scissor box
+    if (!vs_ && EsVsD3DNulo(vs_microcode_)) {
+      // D3D's 24-word VS that exports oPos = (0, 0, 0, 1) for every vertex: all of a primitive's vertices on one
+      // point, no pixel drawn on the console either (one comes with each of the game's occlusion queries). Counted on
+      // its own: nothing of the image is lost by not sending it.
+      ++nulos_d3d_;
+      if (draw_tracing_) DrawTraceLine(false, "Direct3D null VS (no pixel on the console)");
+      return;
+    }
     if (!vs_) {
       ++sin_vs_;
+      const uint64_t key = XXH3_64bits(vs_microcode_.data(), vs_microcode_.size() * sizeof(uint32_t));
+      if (sin_vs_por_microcodigo_.size() < 64 || sin_vs_por_microcodigo_.count(key)) {
+        auto& c = sin_vs_por_microcodigo_[key];
+        ++c.veces;
+        c.palabras = uint32_t(vs_microcode_.size());
+        c.tipo = initiator & 0x3F;
+        c.msaa = msaa;
+      }
       // A real draw whose VS was not identified (not a Direct3D clear): which microcode, once each.
-      if (!msaa && unknown_vs_logged_.size() < 16) {
-        const uint64_t key = XXH3_64bits(vs_microcode_.data(), vs_microcode_.size() * sizeof(uint32_t));
+      if (unknown_vs_logged_.size() < 16) {
         if (unknown_vs_logged_.insert(key).second) {
           REXLOG_WARN("[gpu] draw skipped, VS not identified: microcode {:016X} ({} words, first {:08X} {:08X} "
                       "{:08X}), target c0 {:08X} pitch {}, PS n{}",
@@ -2228,6 +2279,13 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   uint64_t clears_logged_1x_ = 0;
   std::unordered_set<uint64_t> glow_logged_;
   std::unordered_set<uint64_t> unknown_vs_logged_;
+  struct SinVs {
+    uint64_t veces = 0;
+    uint32_t palabras = 0, tipo = 0;
+    bool msaa = false;
+  };
+  std::map<uint64_t, SinVs> sin_vs_por_microcodigo_;  // draws skipped for want of a VS, by microcode
+  uint64_t nulos_d3d_ = 0;  // draws with D3D's null VS (EsVsD3DNulo)
   uint32_t glow_draws_logged_ = 0;
   bool draw_tracing_ = false;
   uint32_t draw_traces_ = 0, draw_trace_n_ = 0, draw_trace_cap_ = 400;

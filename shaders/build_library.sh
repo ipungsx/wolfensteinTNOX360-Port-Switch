@@ -44,6 +44,11 @@ $CXX -std=c++2b -O1 -I"$shaders" -I"$shaders/XenosRecomp" -I"$terceros/fmt/inclu
 $CXX -std=c++20 -O1 -I"$shaders" -I"$terceros/xxHash" \
   "$shaders/ds_empaquetar.cpp" "$shaders/ds_shader_library.cpp" -o "$bin/ds_empaquetar"
 
+# Direct3D's own vertex shaders (shaders/d3d/): built on a game container of the same shape, into the input folder.
+if [ -f "$entrada/vs_e5e4a1b25a4ce240.bin" ]; then
+  python3 "$shaders/d3d/d3d_internos.py" "$entrada/vs_e5e4a1b25a4ce240.bin" "$entrada"
+fi
+
 echo "== HLSL"
 rm -rf "$salida/hlsl" "$salida/spirv" "$salida/err"
 "$bin/ds_hlsl" "$entrada" "$salida/hlsl" "$shaders/XenosRecomp/shader_common.h" --saltos-lineales > "$salida/ds_hlsl.log"
