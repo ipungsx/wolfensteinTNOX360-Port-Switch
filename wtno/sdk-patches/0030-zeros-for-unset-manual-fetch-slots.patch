@@ -1,0 +1,53 @@
+diff --git a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -1896,16 +1896,45 @@
+       const uint32_t d1 = r[kRegFetch + entrada->ranuras_manuales[b] * 2 + 1];
+       const uint64_t direccion = uint64_t(d0 & 0x1FFFFFFC);
+       const uint32_t bytes = ((d1 >> 2) & 0xFFFFFF) * 4;
+-      if ((d0 & 0x3) != uint32_t(xenos::FetchConstantType::kVertex) || !bytes || bytes > (8u << 20) ||
+-          direccion + bytes > kMemoriaFisica) {
++      // A slot the title left unset (kInvalidVertex, size 0): id Tech 5's uber vertex shaders keep the instance and
++      // bone matrix fetches (slot 94, 48-byte rows) behind a boolean branch, and leave the slot empty for meshes that
++      // do not take it. The console never runs those fetches; the draw goes on with a buffer of zeros bound there
++      // (the first ones of 0.3.5's log: VS n139, n208, n304, n393, about 1 draw in 30 rejected, cause 27).
++      if ((d0 & 0x3) != uint32_t(xenos::FetchConstantType::kVertex) || !bytes) {
++        Avisar(28, "bufer de vertices leido por el shader sin bufer: se leen ceros");
++        alignas(16) static const uint8_t ceros[64 * 1024] = {};
++        const uint64_t clave = uint64_t(reinterpret_cast<uintptr_t>(ceros));
++        uint64_t ya = 0;
++        if (!dedupe_.Buscar(clave, sizeof(ceros), 0, ya)) {
++          const deko::Subida z = nucleo_.Reservar(sizeof(ceros), 16);
++          if (!z) {
++            return Rechazar(13, "sin sitio en el anillo de subida");
++          }
++          std::memset(z.cpu, 0, sizeof(ceros));
++          dedupe_.Anotar(clave, sizeof(ceros), 0, uint64_t(z.gpu));
++          ya = uint64_t(z.gpu);
++        }
++        dkCmdBufBindStorageBuffer(cmd, DkStage_Vertex, uint32_t(b), DkGpuAddr(ya), sizeof(ceros));
++        continue;
++      }
++      if (bytes > (8u << 20) || direccion + bytes > kMemoriaFisica) {
+         return Rechazar(27, "bufer de vertices leido por el shader invalido o demasiado grande");
+       }
++      // The same guest range already copied in this work slot (as a vertex buffer or here): bound again.
++      const uint8_t* const origen_manual = memoria_->TranslatePhysical(uint32_t(direccion));
++      const xenos::Endian orden_manual = static_cast<xenos::Endian>(d1 & 0x3);
++      uint64_t ya = 0;
++      if (dedupe_.Buscar(uint64_t(reinterpret_cast<uintptr_t>(origen_manual)), bytes, uint32_t(orden_manual), ya)) {
++        dkCmdBufBindStorageBuffer(cmd, DkStage_Vertex, uint32_t(b), DkGpuAddr(ya), bytes);
++        continue;
++      }
+       const deko::Subida s = nucleo_.Reservar(bytes, 16);
+       if (!s) {
+         return Rechazar(13, "sin sitio en el anillo de subida");
+       }
+-      CopiarVertices(TrabajoCopia{memoria_->TranslatePhysical(uint32_t(direccion)), s.cpu, bytes / 4,
+-                                  static_cast<xenos::Endian>(d1 & 0x3)});
++      CopiarVertices(TrabajoCopia{origen_manual, s.cpu, bytes / 4, orden_manual});
++      dedupe_.Anotar(uint64_t(reinterpret_cast<uintptr_t>(origen_manual)), bytes, uint32_t(orden_manual),
++                     uint64_t(s.gpu));
+       dkCmdBufBindStorageBuffer(cmd, DkStage_Vertex, uint32_t(b), s.gpu, bytes);
+     }
+     // 32 descriptors (DsBloqueLecturas, XenosRecomp): id Tech 5's vertex shaders number their elements up to 29.
