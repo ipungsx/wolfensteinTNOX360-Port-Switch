@@ -20,12 +20,19 @@ include(cmake/cco_switch.cmake)
 set(CCO_SOURCES
     src/main.cpp
     src/cco_cpu.cpp
+    src/cco_disco.cpp
+)
+list(APPEND CCO_SOURCES
     src/cco_shader_dump.cpp
     src/cco_shaders.cpp
-    src/cco_menu.cpp
-    src/cco_disco.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../shaders/ds_shader_library.cpp
-)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shaders/ds_shader_library.cpp)
+if(REXGLUE_PLATFORM_SWITCH)
+    list(APPEND CCO_SOURCES src/cco_menu.cpp)
+else()
+    # Desktop build (tests on a PC): no options overlay. The shader collection works the same as on the Switch.
+    list(APPEND CCO_SOURCES src/cco_host.cpp)
+    set_source_files_properties(src/cco_shader_dump.cpp PROPERTIES COMPILE_DEFINITIONS XXH_INLINE_ALL)
+endif()
 if(REXGLUE_SWITCH_DEKO3D)
     list(APPEND CCO_SOURCES src/cco_gpu.cpp)
 endif()
@@ -43,7 +50,7 @@ endif()
 target_include_directories(wtno PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
                            ${REXSDK_DIR}/thirdparty/xxHash)
 
-set(CCO_VERSION "0.2.0")
+set(CCO_VERSION "0.3.0")
 execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 OUTPUT_VARIABLE CCO_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT CCO_COMMIT)

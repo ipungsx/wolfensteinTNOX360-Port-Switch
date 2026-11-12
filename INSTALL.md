@@ -22,7 +22,7 @@ Urutan pengerjaannya:
 | Kebutuhan | Rincian |
 |---|---|
 | Nintendo Switch | Atmosphère dan Homebrew Menu |
-| Kartu microSD | Ruang kosong sekitar 25 GB, exFAT disarankan (berkas terbesar 3,2 GB) |
+| Kartu microSD | Ruang kosong sekitar 18 GB, exFAT disarankan (berkas terbesar 3,2 GB) |
 | Image disc | Wolfenstein: The New Order Xbox 360 retail, keempat disc, dalam bentuk `.iso` (XGD3) |
 | Komputer | Linux, ruang kosong sekitar 20 GB, `clang` 19 atau lebih baru, `cmake`, `ninja`, `python3`, `git` |
 | Untuk pustaka shader | `dxc` (DirectX Shader Compiler) dan `spirv-val`, misalnya dari Vulkan SDK |
@@ -64,7 +64,7 @@ Di Windows, `extract-xiso` (https://github.com/XboxDev/extract-xiso) juga bisa d
 
 | Disc | Peran |
 |---|---|
-| Disc 1 | Disc instalasi: data bersama yang disalin game ke penyimpanan saat pertama kali jalan |
+| Disc 1 | Disc instalasi: data bersama (di Xbox 360 disalin ke hard disk; di port ini dibaca langsung dari folder `disc1`) |
 | Disc 2 | Disc main, bab 1 sampai 4 |
 | Disc 3 | Disc main, bab 5 sampai 11 |
 | Disc 4 | Disc main, bab 12 sampai 16 |
@@ -141,14 +141,34 @@ Program menulis sendiri:
 |---|---|
 | `wtno_disco.txt` | Disc yang sedang "ada di baki". Hapus untuk mulai lagi dari Disc 1 |
 | `wtno_relanzar.bin` | Catatan sementara saat game menjalankan ulang dirinya setelah ganti disc. Dihapus otomatis |
-| `wtno/` | Profil, data simpanan dan paket data hasil instalasi Disc 1 (sekitar 6,5 GB) |
+| `game/disc1/version.txt` | Penanda 4 byte bahwa data Disc 1 "terinstal" (lihat bagian Ganti disc) |
+| `wtno/` | Profil dan data simpanan |
 
-## Ganti disc
+## Instalasi Disc 1 dan ganti disc
 
-Saat pertama kali jalan, game mulai dari Disc 1, menyalin data bersama ke penyimpanannya (sekali saja, bisa memakan
-waktu cukup lama di kartu SD), lalu meminta Disc 2. Port ini langsung "memasukkan" folder disc yang diminta tanpa
-dialog, memberi tahu game bahwa pergantian selesai, dan bila game menjalankan ulang dirinya, NRO di-restart otomatis
-oleh Homebrew Loader dengan data peluncuran yang sama. Di log, baris `[disco]` dan `XamSwapDisc` menunjukkan alurnya.
+Di Xbox 360, game menyalin data bersama Disc 1 (±6,5 GB) ke dua paket di hard disk, `INSTALLED_DATA_1` dan
+`INSTALLED_DATA_2`, sedikit demi sedikit setiap frame. Port ini **melewati salinan itu**: kedua paket langsung
+dibaca dari folder `game/disc1` (hanya-baca), dan program menulis `game/disc1/version.txt` (nilai 4) agar game
+menganggap instalasi sudah lengkap. Disc 1 karena itu harus tetap ada di kartu SD.
+
+Saat pindah bab, game meminta disc lain. Port ini langsung "memasukkan" folder disc yang diminta tanpa dialog,
+memberi tahu game bahwa pergantian selesai, dan saat game menjalankan ulang dirinya, NRO di-restart otomatis oleh
+Homebrew Loader dengan data peluncuran yang sama. Di log, baris `[disco]` dan `XamSwapDisc` menunjukkan alurnya.
+
+## Uji di PC (Linux)
+
+Kode game yang sama bisa dibangun untuk Linux (renderer Vulkan dari SDK, tanpa deko3d) untuk menguji booting,
+disc, dan pengambilan shader tanpa konsol:
+
+```
+cmake -S wtno -B wtno/out/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-19 \
+  -DCMAKE_CXX_COMPILER=clang++-19 -DREXSDK_DIR=$PWD/sdk -DCCO_GEN_DIR=$PWD/wtno/recomp/generated/default
+cmake --build wtno/out/linux
+```
+
+Letakkan `wtno`, `librexruntime.so` dan `librexgpu-xenos.so` di samping folder `game/`, lalu jalankan
+`./wtno --mnk_mode=true` (keyboard sebagai kontroler: Space = A, Return = Start). Shader yang dibuat game
+tertulis ke `shaders_dump/`, yang bisa langsung dipakai di langkah 5.
 
 ## Menu pengaturan grafis
 

@@ -1,8 +1,8 @@
 // wtno - collects the game's shaders as it creates them, for the shader library.
 //
 // Why: the deko3d renderer draws with shaders translated ahead of time (XenosRecomp -> HLSL -> SPIR-V), found
-// by a fingerprint of each shader's container. Condemned keeps its shaders inside the
-// LithTech archives (Layer0/1.Arch00), not as raw containers: a scan of the archives finds none. Every shader, however, goes through the XDK's
+// by a fingerprint of each shader's container. WTNO keeps its shaders inside id Tech 5's
+// resource files (gameresources.resources), not as raw containers on the disc. Every shader, however, goes through the XDK's
 // D3DDevice_CreateVertexShader / D3DDevice_CreatePixelShader with its container already decompressed in
 // guest memory (r3 = pFunction). Wrapping those two functions catches every shader the game really uses,
 // whatever its archive format, and the container is exactly what XenosRecomp reads.
@@ -111,23 +111,26 @@ void Registrar(PPCContext& ctx, uint32_t container, const rex::x360::EntradaShad
 
 }  // namespace
 
-// D3DDevice_CreateVertexShader (XDK 2005): found by its shape, the same as DS2's 0x82220568 (allocates the
-// object, 592 bytes cleared, copies the microcode with 0x826BC528, then the physical part with lis r4,0xA580).
-REX_EXTERN(__imp__sub_826D2780);
-REX_EXTERN(sub_826D2780) {
+// D3DDevice_CreateVertexShader (XDK 2.0.21250, 2014): 0x82E7F2E8. Found by its shape: reads the container's flags,
+// virtualSize and physicalSize from r3, allocates an 872-byte header plus the virtual part (lis r4,0x2480), copies
+// the virtual part, then allocates the physical part (lis r4,0xB580) and copies the microcode into it. Called from
+// the renderer at 0x827FDDB0 with the result stored at +588.
+REX_EXTERN(__imp__sub_82E7F2E8);
+REX_EXTERN(sub_82E7F2E8) {
   const uint32_t container = ctx.r3.u32;
   const rex::x360::EntradaShader* entrada = Entrada(base, container);
   Dump(base, container, "vs", !entrada);
-  __imp__sub_826D2780(ctx, base);
+  __imp__sub_82E7F2E8(ctx, base);
   Registrar(ctx, container, entrada);
 }
 
-// D3DDevice_CreatePixelShader (XDK 2005): same shape as DS2's 0x822201C0 (52-byte object, lis r4,0xB580).
-REX_EXTERN(__imp__sub_826D25F0);
-REX_EXTERN(sub_826D25F0) {
+// D3DDevice_CreatePixelShader: 0x82E7F100, the same shape with a 40-byte header. Called from 0x827FE48C and
+// 0x827FE7CC with the result stored at +628.
+REX_EXTERN(__imp__sub_82E7F100);
+REX_EXTERN(sub_82E7F100) {
   const uint32_t container = ctx.r3.u32;
   const rex::x360::EntradaShader* entrada = Entrada(base, container);
   Dump(base, container, "ps", !entrada);
-  __imp__sub_826D25F0(ctx, base);
+  __imp__sub_82E7F100(ctx, base);
   Registrar(ctx, container, entrada);
 }

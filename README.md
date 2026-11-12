@@ -17,8 +17,9 @@ It's not an emulator: the game's PowerPC code is statically recompiled to C++ wi
 > You need your own copy of the game (the retail Xbox 360 discs, all four). This repository contains no game data and
 > no game code: the recompiled C++ is generated on your computer from your `default.xex`.
 
-**Status: 0.2.0, experimental, not playable yet.** The recompilation is clean (no unresolved branches) and the NRO
-builds; on hardware it is at the bring-up stage (boot, logs, shader dump). Installation guide (in Indonesian):
+**Status: 0.3.0, experimental.** The recompilation is clean (no unresolved branches). On a desktop build of the
+same code (Linux, software Vulkan) the game boots, plays its intro, reaches the main menu, starts a new game, swaps
+to Disc 2 and relaunches into chapter 1's loading. On the Switch it is at the bring-up stage. Installation guide (in Indonesian):
 [INSTALL.md](INSTALL.md).
 
 
@@ -46,6 +47,8 @@ follows (`XamLoaderLaunchTitle`) restarts the NRO with the game's launch data (`
 | XAPI fibers | id Tech 5 runs on fibers: `CreateFiber`, `SwitchToFiber`, `DeleteFiber`, `ConvertThreadToFiber`, `ConvertFiberToThread` go to the SDK's host fibers (`[entrypoint.rexcrt]` in the manifest) |
 | Gap functions | 615 leaf functions without `.pdata` (`wtno/recomp/wtno_leaf_functions.toml`) |
 | Disc swap and relaunch | `wtno/src/cco_disco.cpp` and `wtno/sdk-patches/0025-disc-swap-and-relaunch-hooks.patch` |
+| Disc 1 install | Skipped: the two game data packages (`content_file_1.bin`, `content_file_2.bin`, version 4) are served read-only from the Disc 1 folder (`wtno/sdk-patches/0026`) |
+| Shader collection | `D3DDevice_CreateVertexShader` `0x82E7F2E8` and `D3DDevice_CreatePixelShader` `0x82E7F100` (`wtno/src/cco_shader_dump.cpp`) |
 
 
 ## Layout

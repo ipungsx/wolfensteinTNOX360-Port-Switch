@@ -1350,6 +1350,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     else
     {
         auto vertexShader = reinterpret_cast<const VertexShader*>(shader);
+        std::set<std::pair<uint32_t, uint32_t>> declaredInputs;  // one parameter per usage/index (WTNO fetches some twice)
         for (uint32_t i = 0; i < vertexShader->vertexElementCount; i++)
         {
             union
@@ -1374,7 +1375,8 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
             }
 
             // No location: not an attribute, the shader reads it from the vertex buffer (dsVfetch, see the fetch).
-            if (ubicacion >= 0)
+            if (ubicacion >= 0 &&
+                declaredInputs.emplace(uint32_t(vertexElement.usage), uint32_t(vertexElement.usageIndex)).second)
             {
                 print("\t[[vk::location({})]] ", ubicacion);
                 println("in {0} i{1}{2} : {3}{2},", usageType, USAGE_VARIABLES[uint32_t(vertexElement.usage)],

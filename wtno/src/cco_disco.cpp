@@ -7,8 +7,11 @@
 #include <rex/kernel/xam/module.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/xam/content_manager.h>
+#include <rex/system/xam/user_profile.h>
 
 #include <array>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -21,6 +24,8 @@
 #include <switch.h>
 extern "C" char** __system_argv;
 extern "C" int __system_argc;
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 namespace cco::disco {
@@ -60,6 +65,45 @@ uint32_t LeerActual() {
     std::fclose(f);
   }
   return n;
+}
+
+// The game data the Xbox 360 copies from Disc 1 to the hard drive (id360GameData): every file of its install list
+// (0x83206A74) is on Disc 1 under the same name, split first-fit into two packages of at most 0xF9C00000 bytes,
+// content_file_1.bin and content_file_2.bin (saved-game content, type 1), each with a version.txt that must read
+// 4 (big-endian). Instead of the copy (6.5 GB, hours of streaming install), both packages are served from the
+// Disc 1 folder itself (sdk-patches/0026): version.txt is written there once, and an empty folder per package in
+// the content storage is enough for the game to find them.
+constexpr const char* kPaquetes[] = {"content_file_1.bin", "content_file_2.bin"};
+bool g_preinstalado = false;
+
+void PrepararDatosInstalados() {
+  const auto& disco1 = g_carpeta[1];
+  if (disco1.empty()) return;
+  std::error_code ec;
+  const auto version = disco1 / "version.txt";
+  if (!std::filesystem::exists(version, ec)) {
+    std::ofstream out(version, std::ios::binary);
+    const uint8_t cuatro[4] = {0, 0, 0, 4};
+    out.write(reinterpret_cast<const char*>(cuatro), 4);
+    if (!out) {
+      REXLOG_WARN("[disco] cannot write {}: the game will install Disc 1 itself", version.string());
+      return;
+    }
+  }
+  auto* ks = REX_KERNEL_STATE();
+  auto* contenido = ks->content_manager();
+  const uint64_t xuid = ks->user_profile() ? ks->user_profile()->xuid() : 0;
+  for (const char* nombre : kPaquetes) {
+    rex::system::xam::XCONTENT_AGGREGATE_DATA datos;
+    datos.content_type = rex::system::XContentType::kSavedGame;
+    datos.title_id = ks->title_id();
+    datos.xuid = xuid;
+    datos.set_file_name(nombre);
+    const auto carpeta = contenido->ResolvePackagePath(xuid, datos);
+    std::filesystem::create_directories(carpeta, ec);
+  }
+  g_preinstalado = true;
+  REXLOG_INFO("[disco] Disc 1 game data served from {} (no install copy)", disco1.string());
 }
 
 }  // namespace
@@ -116,6 +160,7 @@ void Instalar() {
     fs->RegisterSymbolicLink("d:", Dispositivo(g_actual));
     GuardarActual(g_actual);
   }
+  PrepararDatosInstalados();
   REXLOG_INFO("[disco] discs found:{}; in the tray: {}", presentes.empty() ? " none (single folder)" : presentes,
               g_actual);
 
@@ -194,5 +239,36 @@ extern "C" void rex_app_relaunch(const char* launch_path, const uint8_t* launch_
   }
   REXLOG_ERROR("[disco] the homebrew loader cannot restart the program: start it again by hand (the swap is kept)");
   rex::FlushLogging();
+#elif defined(__linux__)
+  // Desktop: the same restart, in place.
+  static char exe[4096];
+  const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (n > 0) {
+    exe[n] = 0;
+    std::vector<std::string> args;
+    if (std::ifstream cmd("/proc/self/cmdline", std::ios::binary); cmd) {
+      for (std::string a; std::getline(cmd, a, '\0');) args.push_back(a);
+    }
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    REXLOG_INFO("[disco] restarting {}", exe);
+    rex::FlushLogging();
+    execv(exe, argv.data());
+  }
 #endif
+}
+
+// sdk-patches/0026: the installed game data packages are the Disc 1 folder, read-only.
+extern "C" void rex_app_package_folder(const char* file_name, uint32_t content_type, std::filesystem::path* folder,
+                                       bool* read_only) {
+  using namespace cco::disco;
+  if (!g_preinstalado || content_type != 1 || !file_name) return;
+  for (const char* nombre : kPaquetes) {
+    if (std::strcmp(file_name, nombre) == 0) {
+      *folder = g_carpeta[1];
+      *read_only = true;
+      return;
+    }
+  }
 }
