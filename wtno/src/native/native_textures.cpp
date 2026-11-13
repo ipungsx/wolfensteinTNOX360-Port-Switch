@@ -505,6 +505,9 @@ struct StreamJob {
   bool ok = false;
 };
 
+REXCVAR_DEFINE_BOOL(nx_native_texture_full_hash, false, "WTNO NX",
+                    "Hash every used texture in full each frame (slow; for diagnosing stale "
+                    "textures)");
 REXCVAR_DEFINE_UINT32(nx_native_max_anisotropy, 16, "WTNO NX",
                       "Most anisotropic filtering any texture gets (1 turns it off); the "
                       "game asks for it on floors, where it costs the GPU the most");
@@ -1299,6 +1302,7 @@ bool TextureCache::Initialize(const VulkanDevice* device, rex::memory::Memory* m
                       float(std::max(REXCVAR_GET(nx_native_max_anisotropy), 1u))})
           : 1.0f;
   im.texture_min_mip = std::min(REXCVAR_GET(nx_native_texture_min_mip), 2u);
+  g_change_detector_full = REXCVAR_GET(nx_native_texture_full_hash);
 
   const auto& dfn = device->functions();
   VkDevice d = device->device();
@@ -2501,6 +2505,13 @@ ResolveDestination* TextureCache::GetResolveDestination(uint32_t address, uint32
   ResolveDestination* result = dest.get();
   im.resolve_destinations.emplace(address, std::move(dest));
   return result;
+}
+
+bool TextureCache::IsNullView(VkImageView view) const {
+  for (VkImageView v : impl_->null_views) {
+    if (v == view) return true;
+  }
+  return false;
 }
 
 VkImageView TextureCache::GetView(const xenos::xe_gpu_texture_fetch_t& fetch,

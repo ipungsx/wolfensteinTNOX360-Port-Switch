@@ -30,6 +30,10 @@
 
 namespace wtno_nx::native {
 
+// Debug/compat switch (nx_native_texture_full_hash): hash every texture in full
+// on every frame it is used instead of trusting sampled checks.
+inline bool g_change_detector_full = false;
+
 class ChangeDetector {
  public:
   static constexpr uint32_t kStableChecks = 8;
@@ -46,18 +50,20 @@ class ChangeDetector {
   // it returned for `frame` without looking at the data: `frame` itself
   // unless the content is trusted.
   uint64_t TrustedUntil(uint64_t frame, uint64_t stagger) const {
-    if (unchanged_ < TrustedChecks()) return frame;
+    if (g_change_detector_full || unchanged_ < TrustedChecks()) return frame;
     return frame + (kTrustedEvery - (frame + stagger) % kTrustedEvery) - 1;
   }
 
   uint64_t Check(const uint8_t* data, size_t size, uint64_t frame, uint64_t stagger,
                  uint64_t& bytes_hashed) {
     const uint32_t trusted_checks = TrustedChecks();
-    if (unchanged_ >= trusted_checks && (frame + stagger) % kTrustedEvery) {
+    if (!g_change_detector_full && unchanged_ >= trusted_checks &&
+        (frame + stagger) % kTrustedEvery) {
       return hash_;
     }
     uint64_t sample = Sample(data, size);
-    if (unchanged_ >= StableChecks() && sample == sample_ && (frame + stagger) % kFullEvery) {
+    if (!g_change_detector_full && unchanged_ >= StableChecks() && sample == sample_ &&
+        (frame + stagger) % kFullEvery) {
       if (unchanged_ < trusted_checks) {
         ++unchanged_;
       }

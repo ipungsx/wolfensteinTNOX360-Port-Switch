@@ -175,6 +175,9 @@ singkat tentang lokasi dan waktu kejadiannya.
 Pengaturan port dibuka dengan **L + R + kanan pada D-pad**. `nx_native_trace_output = true` di `wtno-nx.toml`
 menambahkan jejak renderer ke log.
 
+Di build desktop, membuat berkas kosong bernama `dumpframe` di folder kerja akan mencatat semua draw, clear dan
+resolve dari satu frame berikutnya ke log, beserta isi render target pada setiap resolve (`dump_*.raw`).
+
 ## Jika ada masalah
 
 | Gejala | Tindakan |

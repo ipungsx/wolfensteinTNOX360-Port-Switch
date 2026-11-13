@@ -1,0 +1,58 @@
+diff --git a/src/core/fiber_posix.cpp b/src/core/fiber_posix.cpp
+index 4fe1ca6f..cecb5c6b 100644
+--- a/src/core/fiber_posix.cpp
++++ b/src/core/fiber_posix.cpp
+@@ -69,11 +69,13 @@ void Fiber::SwitchTo(Fiber* target) {
+ }
+ 
+ void Fiber::Destroy() {
+-  // Thread fibers are destroyed from the owning thread itself.
+-  if (is_thread_fiber_) {
++  // A thread fiber can be destroyed from another host thread (for example
++  // ~XThread runs on whichever thread drops the last reference). Only clear
++  // the slot when it belongs to this fiber, otherwise the calling thread
++  // loses its own current fiber and its next SwitchTo dereferences null.
++  if (tls_current_ == this) {
++    assert(is_thread_fiber_ && "Destroy called on the currently running fiber");
+     tls_current_ = nullptr;
+-  } else {
+-    assert(this != tls_current_ && "Destroy called on the currently running fiber");
+   }
+   // No POSIX equivalent of ConvertFiberToThread; stack_ is freed by the vector destructor.
+   delete this;
+diff --git a/src/core/fiber_switch.cpp b/src/core/fiber_switch.cpp
+index f9583f73..c1e38c46 100644
+--- a/src/core/fiber_switch.cpp
++++ b/src/core/fiber_switch.cpp
+@@ -153,10 +153,11 @@ void Fiber::SwitchTo(Fiber* target) {
+ }
+ 
+ void Fiber::Destroy() {
+-  if (is_thread_fiber_) {
++  // ~XThread may run on another host thread; only clear the slot when it
++  // really points at this fiber.
++  if (tls_current_ == this) {
++    assert(is_thread_fiber_ && "Destroy sobre la fibra que esta corriendo");
+     tls_current_ = nullptr;
+-  } else {
+-    assert(this != tls_current_ && "Destroy sobre la fibra que esta corriendo");
+   }
+   delete this;
+ }
+diff --git a/src/core/fiber_win32.cpp b/src/core/fiber_win32.cpp
+index 5744a905..d2f6af57 100644
+--- a/src/core/fiber_win32.cpp
++++ b/src/core/fiber_win32.cpp
+@@ -50,8 +50,10 @@ void Fiber::SwitchTo(Fiber* target) {
+ void Fiber::Destroy() {
+   // Thread fibers are destroyed from the owning thread itself.
+   if (is_thread_fiber_) {
+-    ::ConvertFiberToThread();
+-    tls_current_ = nullptr;
++    if (tls_current_ == this) {
++      ::ConvertFiberToThread();
++      tls_current_ = nullptr;
++    }
+   } else {
+     assert(this != tls_current_ && "Destroy called on the currently running fiber");
+     ::DeleteFiber(handle_);

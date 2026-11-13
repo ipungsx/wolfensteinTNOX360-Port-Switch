@@ -235,6 +235,8 @@ class TextureCache {
   void WaitForUploads();
 
   const TextureCacheStats& stats() const { return stats_; }
+  // The empty texture a lookup answers with when it has none (debug logs).
+  bool IsNullView(VkImageView view) const;
   // Changes whenever image views are destroyed, so descriptor sets cached by
   // view handle must be dropped (a new view may reuse a handle).
   uint64_t views_epoch() const;

@@ -127,6 +127,11 @@ class Renderer {
   const RendererStats& stats() const { return stats_; }
   // Lets the draw recording thread catch up: the ring thread is about to wait.
   void KickRecorder();
+  // Resolves the CPU reads back: true while some are still on the GPU. Flush
+  // waits for them and writes them to guest memory, before the ring makes a
+  // fence or other GPU progress visible to the CPU.
+  bool HasPendingReadbacks() const;
+  void FlushReadbacks();
   // Submits what has been recorded so far, so the GPU works while the ring
   // thread waits (the frame rate cap holds a frame before presenting it).
   void Flush();

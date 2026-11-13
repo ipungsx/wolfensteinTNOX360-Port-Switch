@@ -441,12 +441,16 @@ class NativeGraphicsSystem final : public rex::system::IGraphicsSystem {
       const uint32_t n = index - rex::graphics::XE_GPU_REG_SCRATCH_REG0;
       if ((UINT32_C(1) << n) & registers_[rex::graphics::XE_GPU_REG_SCRATCH_UMSK]) {
         const uint32_t address = registers_[rex::graphics::XE_GPU_REG_SCRATCH_ADDR] + n * 4;
+        if (renderer_ready_ && renderer_.HasPendingReadbacks()) renderer_.FlushReadbacks();
         rex::memory::store_and_swap<uint32_t>(memory_->TranslatePhysical(address), value);
       }
     }
   }
 
   void WriteMemory(uint32_t address, uint32_t value) {
+    // A fence or a scratch copy the CPU waits on: resolves it reads back must
+    // be in memory first.
+    if (renderer_ready_ && renderer_.HasPendingReadbacks()) renderer_.FlushReadbacks();
     const uint32_t swapped = xenos::GpuSwap(value, static_cast<xenos::Endian>(address & 0x3));
     std::memcpy(memory_->TranslatePhysical(address & ~uint32_t(0x3)), &swapped, sizeof(swapped));
   }
@@ -633,6 +637,7 @@ class NativeGraphicsSystem final : public rex::system::IGraphicsSystem {
     switch (opcode) {
       case xenos::PM4_INTERRUPT: {
         if (words < 1) break;
+        if (renderer_ready_ && renderer_.HasPendingReadbacks()) renderer_.FlushReadbacks();
         const uint32_t cpus = data.Read();
         if (swap_interrupt_pending_) {
           // The swap-complete interrupt: right after the present, which the

@@ -20,8 +20,16 @@ there is no shader library to collect. The earlier deko3d version is kept on the
 > You need your own copy of the game (the retail Xbox 360 discs, all four). This repository contains no game data and
 > no game code: the recompiled C++ is generated on your computer from your `default.xex`.
 
-**Status: 0.4.0, experimental.** The Vulkan NRO boots, draws the title screen and menus, starts a new game, swaps to
-Disc 2 and relaunches into chapter 1. Chapter 1 is still black on the Switch, and the sound stutters: being worked on.
+**Status: 0.5.0, experimental.** The Vulkan NRO boots, draws the title screen and menus, starts a new game, swaps to
+Disc 2, relaunches into chapter 1 and reaches its first gameplay (the bomber over the Baltic Sea). Known issues: some
+surfaces still show wrong materials (too reflective, mixed texture pages) and a few stretched polygons near the top of
+the screen.
+
+0.5.0 fixes the black screen after the chapter 1 cinematic. It was not the renderer: when a finished game thread was
+destroyed from the main thread, the fiber code cleared the main thread's current fiber, and its next `SwitchToFiber`
+faulted forever, freezing the game logic (`wtno/sdk-patches/0003`). The renderer now also draws the XDK 4x MSAA clear
+views into the single-sample targets they alias (the depth buffer was never cleared before), and copies small resolves
+back into guest memory, which the megatexture streaming reads on the CPU.
 Installation guide (in Indonesian): [INSTALL.md](INSTALL.md).
 
 

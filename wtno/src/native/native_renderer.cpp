@@ -73,6 +73,7 @@ extern "C" {
 #include "native_hash.h"
 #include "native_vertex_fresh.h"
 #include "native_textures.h"
+#include <filesystem>
 
 REXCVAR_DECLARE(bool, gpu_specialize_texture_signs);
 REXCVAR_DEFINE_BOOL(nx_native_depth24, false, "WTNO NX",
@@ -110,11 +111,33 @@ REXCVAR_DEFINE_BOOL(nx_native_async_pipelines, true, "WTNO NX",
 REXCVAR_DEFINE_BOOL(nx_native_trace_output, false, "WTNO NX",
                     "Reserved for config compatibility. Render tracing is compiled out.");
 bool WtnoNativeTraceOutput() { return REXCVAR_GET(nx_native_trace_output); }
+REXCVAR_DEFINE_BOOL(nx_native_msaa4x_as_1x, true, "WTNO NX",
+                    "Draw 4x MSAA surfaces into the single-sample image that aliases the same "
+                    "EDRAM (twice the pitch and the rows), so the XDK fast clears through a 4x "
+                    "view reach the targets the scene uses")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_UINT32(nx_native_readback_resolve_pixels, 20480, "WTNO NX",
+                      "Copy small RGBA8 resolves (up to this many pixels) back into guest "
+                      "memory, for data the game reads on the CPU (virtual texture feedback) "
+                      "or samples in layouts the host resolves do not serve, such as the "
+                      "environment cube faces (0 = off)");
+REXCVAR_DEFINE_BOOL(nx_native_readback_sync, false, "WTNO NX",
+                    "Make fences the ring writes wait for pending resolve read-backs (exact, "
+                    "but stops the CPU from running ahead of the GPU)");
+REXCVAR_DEFINE_BOOL(nx_native_alias_clears, true, "WTNO NX",
+                    "Mirror zero-color clears of a differently sampled EDRAM alias onto the other host image");
+REXCVAR_DEFINE_UINT32(nx_native_debug_textures, 0, "WTNO NX",
+                      "Log every Nth texture binding of the draws (0 = off)");
 REXCVAR_DEFINE_UINT32(nx_native_stats_seconds, 10, "WTNO NX",
                       "Every N seconds: frames, draws and skipped draws by reason in the log (0 = off)");
 // For the periodic report (Swap): every draw the ring hands over, and the ones skipped, by reason.
 static std::array<std::atomic<uint64_t>, 16> g_draw_skips{};
 static std::atomic<uint64_t> g_draws_seen{0};
+static std::unordered_map<uint64_t, uint64_t> g_draws_by_ps;  // ring thread only
+// One-frame dump: Swap arms it when a file named "dumpframe" exists in the
+// working directory, and every draw, clear and resolve of the next frame is logged.
+static bool g_dump_frame = false;
+static uint32_t g_dump_index = 0;
 
 // Freshness + safe-span checks adapted from Juansolo457/fear360-recomp,
 // fc5722793f71217ca888c329d654bba6f9eeeedc, port-nx/src/native/native_renderer.cpp.
@@ -600,6 +623,37 @@ struct Renderer::Impl {
   };
   Submission submissions[kSubmissionSlots];
   uint64_t submission_number = 0;  // the one being recorded, if recording
+  // Resolves read back into guest memory (small RGBA8 ones): copied to a
+  // host buffer in the submission, written tiled into guest memory once the
+  // submission completes.
+  struct ResolveReadback {
+    uint64_t submission = 0;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    uint32_t width = 0, height = 0;
+    uint32_t dest_base = 0, pitch_aligned = 0, offset_x = 0, offset_y = 0;
+    uint32_t endian = 0;
+    bool swap = false;
+  };
+  std::vector<ResolveReadback> resolve_readbacks;
+  // Small resolve destinations a draw samples as a 2D texture: those are served
+  // from the host resolve images, so they need no read-back.
+  std::unordered_map<uint32_t, bool> small_resolve_dests;
+  void FinishResolveReadbacks(uint64_t completed_submission);
+  void FlushReadbacks() {
+    if (resolve_readbacks.empty()) return;
+    uint64_t newest = 0;
+    for (const ResolveReadback& rb : resolve_readbacks) newest = std::max(newest, rb.submission);
+    if (recording && newest >= submission_number) {
+      Submit();
+    }
+    for (Submission& s : submissions) {
+      if (s.pending && s.number <= newest) WaitSubmission(s);
+    }
+    FinishResolveReadbacks(newest);
+  }
+  void ScheduleResolveReadback(RenderTarget* source, int32_t x0, int32_t y0, uint32_t width,
+                               uint32_t height);
   bool recording = false;
   uint64_t frame = 1;
   uint64_t completed_frame = 0;
@@ -820,6 +874,8 @@ struct Renderer::Impl {
     VulkanShader* ps = nullptr;
     bool primitive_polygonal = false;
     bool scene_clear_view = false;
+    // 4x MSAA view drawn into its 1x alias, coordinates doubled on both axes.
+    bool msaa4x_redirect = false;
     reg::RB_DEPTHCONTROL depth_control = {};
     bool convert_fan = false, convert_loop = false, strip = false, reset_enabled = false;
     draw_util::Scissor scissor = {};
@@ -1248,6 +1304,7 @@ struct Renderer::Impl {
   void Completed(Submission& s) {
     s.pending = false;
     UpdateCompletedFrame();
+    if (!resolve_readbacks.empty()) FinishResolveReadbacks(s.number);
   }
 
   void WaitSubmission(Submission& s) {
@@ -1661,6 +1718,7 @@ struct Renderer::Impl {
                              uint32_t used_texture_mask, uint32_t vertex_index_endian_flags,
                              const VulkanShader* vs, const VulkanShader* ps);
   void Resolve();
+  void DumpRenderTarget(RenderTarget* rt, const char* tag);
   bool resolve_barrier_pending = false;
   void FlushResolveBarrier();
   void Swap(rex::ui::Presenter* presenter, uint32_t frontbuffer, uint32_t width, uint32_t height);
@@ -3351,15 +3409,33 @@ bool Renderer::Impl::BuildDrawSetup(uint32_t initiator_value) {
       pa_cl_clip_cntl.clip_disable &&
       r.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0]).color_base == 0 &&
       r.Get<reg::RB_DEPTH_INFO>().depth_base == 1024;
-  const uint32_t target_pitch = st.scene_clear_view ? 1280u : uint32_t(surface_info.surface_pitch);
-  const uint32_t guest_msaa = st.scene_clear_view ? 1u : uint32_t(surface_info.msaa_samples);
+  // On Xenos the samples of a 4x pixel sit as 2x2 in EDRAM, so a 4x surface of
+  // pitch P is the same memory as a 1x surface of pitch 2P with twice the rows.
+  // The XDK clears 1x targets through such a 4x view; drawing it into the 1x
+  // image at doubled coordinates keeps one host image for that memory.
+  st.msaa4x_redirect = !st.scene_clear_view && REXCVAR_GET(nx_native_msaa4x_as_1x) &&
+                       surface_info.msaa_samples == xenos::MsaaSamples::k4X;
+  const uint32_t redirect_scale = st.msaa4x_redirect ? 2u : 1u;
+  const uint32_t target_pitch = st.scene_clear_view
+                                    ? 1280u
+                                    : uint32_t(surface_info.surface_pitch) * redirect_scale;
+  const uint32_t guest_msaa = st.scene_clear_view    ? 1u
+                              : st.msaa4x_redirect ? 0u
+                                                   : uint32_t(surface_info.msaa_samples);
   uint32_t msaa = HostMsaa(surface_info.msaa_samples);
   draw_util::GetScissor(r, st.scissor);
   if (st.scene_clear_view) {
     st.scissor.offset[0] *= 2;
     st.scissor.extent[0] *= 2;
   }
-  draw_util::GetHostViewportInfo(r, st.scene_clear_view ? 2u : 1u, 1, false,
+  if (st.msaa4x_redirect) {
+    for (uint32_t i = 0; i < 2; ++i) {
+      st.scissor.offset[i] *= 2;
+      st.scissor.extent[i] *= 2;
+    }
+  }
+  draw_util::GetHostViewportInfo(r, st.scene_clear_view ? 2u : redirect_scale, redirect_scale,
+                                 false,
                                  properties.maxViewportDimensions[0], properties.maxViewportDimensions[1],
                                  true, depth_control, false,
                                  true, ps && ps->writes_depth(), st.viewport);
@@ -3668,8 +3744,105 @@ void Renderer::Impl::Draw(const uint32_t* immediate_indices, uint32_t immediate_
     }
   }
   DrawSetup& st = setup;
+  if (g_dump_frame) {
+    auto key_str = [](const RenderTarget* t) -> std::string {
+      if (!t) return "-";
+      return fmt::format("b{}p{}f{}m{}h{}", t->key.base_tiles, t->key.pitch, t->key.format,
+                         t->key.guest_msaa, t->height);
+    };
+    std::string tex;
+    if (active_ps && active_ps->is_ucode_analyzed()) {
+      uint32_t seen_slots = 0;
+      for (const auto& b : active_ps->texture_bindings()) {
+        if (seen_slots & (1u << b.fetch_constant)) continue;
+        seen_slots |= 1u << b.fetch_constant;
+        auto f = r.GetTextureFetch(b.fetch_constant);
+        tex += fmt::format(" t{}={:08X}:f{}:{}x{}:d{}:til{}:p{}:mip{}-{}@{:05X}:flt{}{}{}a{}:cl{}{}:pk{}:nf{}:sw{:03X}:ea{}",
+                           b.fetch_constant,
+                           uint32_t(f.base_address) << 12, uint32_t(f.format),
+                           uint32_t(f.size_2d.width) + 1, uint32_t(f.size_2d.height) + 1,
+                           uint32_t(f.dimension), uint32_t(f.tiled), uint32_t(f.pitch) << 5,
+                           uint32_t(f.mip_min_level), uint32_t(f.mip_max_level),
+                           uint32_t(f.mip_address), uint32_t(f.mag_filter), uint32_t(f.min_filter),
+                           uint32_t(f.mip_filter), uint32_t(f.aniso_filter), uint32_t(f.clamp_x),
+                           uint32_t(f.clamp_y), uint32_t(f.packed_mips), uint32_t(f.num_format),
+                           uint32_t(f.swizzle), int32_t(f.exp_adjust));
+      }
+    }
+    auto si = r.Get<reg::RB_SURFACE_INFO>();
+    REXLOG_INFO("[dump] draw {} skip {} vs {:016X} ps {:016X} prim {} n {} surf p{} m{} "
+                "c0 {} c1 {} c2 {} c3 {} z {} mask {:08X} dc {:08X} bl {:08X} "
+                "vp ({:.0f},{:.0f} {:.0f}x{:.0f}) sc ({},{} {}x{}) mc {:08X} vte {:08X}{}",
+                g_dump_index++, st.skip_reason == UINT32_MAX ? -1 : int(st.skip_reason),
+                active_vs ? active_vs->ucode_data_hash() : 0,
+                active_ps ? active_ps->ucode_data_hash() : 0, uint32_t(initiator.prim_type),
+                guest_count, uint32_t(si.surface_pitch), uint32_t(si.msaa_samples),
+                key_str(st.targets.color[0]), key_str(st.targets.color[1]),
+                key_str(st.targets.color[2]), key_str(st.targets.color[3]),
+                key_str(st.targets.depth), r[rex::graphics::XE_GPU_REG_RB_COLOR_MASK],
+                r[rex::graphics::XE_GPU_REG_RB_DEPTHCONTROL],
+                r[rex::graphics::XE_GPU_REG_RB_BLENDCONTROL0], st.vp.x, st.vp.y, st.vp.width,
+                st.vp.height, st.scissor.offset[0], st.scissor.offset[1], st.scissor.extent[0],
+                st.scissor.extent[1], r[rex::graphics::XE_GPU_REG_RB_MODECONTROL],
+                r[rex::graphics::XE_GPU_REG_PA_CL_VTE_CNTL], tex);
+    REXLOG_INFO("[dump]   regs win_off {:08X} win_sc {:08X}-{:08X} scr_sc {:08X}-{:08X} "
+                "su_sc_mode {:08X} vport x {}*{} y {}*{} z {}*{} vtx_cntl {:08X}",
+                r[rex::graphics::XE_GPU_REG_PA_SC_WINDOW_OFFSET],
+                r[rex::graphics::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL],
+                r[rex::graphics::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR],
+                r[rex::graphics::XE_GPU_REG_PA_SC_SCREEN_SCISSOR_TL],
+                r[rex::graphics::XE_GPU_REG_PA_SC_SCREEN_SCISSOR_BR],
+                r[rex::graphics::XE_GPU_REG_PA_SU_SC_MODE_CNTL],
+                r.Get<float>(rex::graphics::XE_GPU_REG_PA_CL_VPORT_XOFFSET),
+                r.Get<float>(rex::graphics::XE_GPU_REG_PA_CL_VPORT_XSCALE),
+                r.Get<float>(rex::graphics::XE_GPU_REG_PA_CL_VPORT_YOFFSET),
+                r.Get<float>(rex::graphics::XE_GPU_REG_PA_CL_VPORT_YSCALE),
+                r.Get<float>(rex::graphics::XE_GPU_REG_PA_CL_VPORT_ZOFFSET),
+                r.Get<float>(rex::graphics::XE_GPU_REG_PA_CL_VPORT_ZSCALE),
+                r[rex::graphics::XE_GPU_REG_PA_SU_VTX_CNTL]);
+  }
   if (st.skip_reason != UINT32_MAX) {
     return skip(st.skip_reason);
+  }
+  if (!small_resolve_dests.empty()) {
+    for (VulkanShader* shader : {st.vs, st.ps}) {
+      if (!shader || !shader->is_ucode_analyzed()) continue;
+      for (const auto& binding : shader->texture_bindings()) {
+        auto fetch = r.GetTextureFetch(binding.fetch_constant);
+        if (fetch.dimension != xenos::DataDimension::k2DOrStacked) continue;
+        auto it = small_resolve_dests.find(uint32_t(fetch.base_address) << 12);
+        if (it != small_resolve_dests.end()) it->second = true;
+      }
+    }
+  }
+  if (REXCVAR_GET(nx_native_stats_seconds)) {
+    // Per report: draws by (pixel shader, target pitch), the 4 commonest printed by Swap.
+    const uint64_t k = (st.ps ? st.ps->ucode_data_hash() : 0) ^
+                       (uint64_t(st.targets.color[0] ? st.targets.color[0]->key.pitch : 0) << 48);
+    if (++g_draws_by_ps[k] == 1 && st.ps) {
+      static std::unordered_set<uint64_t> seen;
+      if (seen.insert(k).second) {
+        REXLOG_INFO("[native] new (ps^pitch) {:016X}: ps {:016X} vs {:016X} pitch {} blend0 {:08X} mask {:08X} "
+                    "depthcontrol {:08X} prim {} count {}",
+                    k, st.ps->ucode_data_hash(), st.vs ? st.vs->ucode_data_hash() : 0,
+                    st.targets.color[0] ? st.targets.color[0]->key.pitch : 0,
+                    r.Get<reg::RB_BLENDCONTROL>(rex::graphics::XE_GPU_REG_RB_BLENDCONTROL0).value,
+                    (*regs)[rex::graphics::XE_GPU_REG_RB_COLOR_MASK],
+                    (*regs)[rex::graphics::XE_GPU_REG_RB_DEPTHCONTROL], uint32_t(initiator.prim_type),
+                    uint32_t(initiator.num_indices));
+        for (const rex::graphics::Shader* sh : {static_cast<const rex::graphics::Shader*>(st.vs),
+                                                static_cast<const rex::graphics::Shader*>(st.ps)}) {
+          if (!sh) continue;
+          const auto& u = sh->ucode_data();
+          if (FILE* f = std::fopen(fmt::format("ucode_{}_{:016X}.bin",
+                                               sh->type() == xenos::ShaderType::kPixel ? "ps" : "vs",
+                                               sh->ucode_data_hash()).c_str(), "wb")) {
+            std::fwrite(u.data(), 4, u.size(), f);
+            std::fclose(f);
+          }
+        }
+      }
+    }
   }
   VulkanShader* vs = st.vs;
   VulkanShader* ps = st.ps;
@@ -4109,6 +4282,102 @@ void Renderer::Impl::Draw(const uint32_t* immediate_indices, uint32_t immediate_
         info.imageView = SlotView(binding.fetch_constant, binding.dimension,
                                   bool(binding.is_signed));
         info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        if (const uint32_t every = REXCVAR_GET(nx_native_debug_textures)) {
+          // Every Nth texture binding: what the fetch constant says and whether a texture came back.
+          static uint64_t n = 0;
+          if (++n % every == 0) {
+            const xenos::xe_gpu_texture_fetch_t f = regs->GetTextureFetch(binding.fetch_constant);
+            uint32_t nz = 0;
+            uint64_t sum = 0;
+            if (f.base_address) {
+              const uint8_t* p = memory->TranslatePhysical<const uint8_t*>(uint32_t(f.base_address) << 12);
+              for (uint32_t i = 0; i < 65536; ++i) {
+                nz += p[i] != 0;
+                sum += p[i];
+              }
+            }
+            REXLOG_INFO("[native] texture stage {} slot {} type {} format {} {}x{} dim {} tiled {} pitch {} "
+                        "base {:08X} mip {:08X} -> {} (texture {}); first 64 KB: {} non-zero bytes, sum {}",
+                        stage, binding.fetch_constant, uint32_t(f.type), uint32_t(f.format), f.size_2d.width + 1,
+                        f.size_2d.height + 1, uint32_t(f.dimension), uint32_t(f.tiled), uint32_t(f.pitch),
+                        uint32_t(f.base_address) << 12, uint32_t(f.mip_address) << 12,
+                        textures.IsNullView(info.imageView) ? "NULL VIEW" : "view",
+                        slot_texture ? "cached" : "none", nz, sum);
+            if (stage == 1 && binding.fetch_constant == 0) {
+              const uint32_t* c = &(*regs)[rex::graphics::XE_GPU_REG_SHADER_CONSTANT_256_X];
+              auto fl = [&](uint32_t i) { float f; std::memcpy(&f, &c[i], 4); return f; };
+              auto rf = [&](uint32_t reg) { float f; std::memcpy(&f, &(*regs)[reg], 4); return f; };
+              {
+                const uint32_t* v = &(*regs)[rex::graphics::XE_GPU_REG_SHADER_CONSTANT_000_X];
+                auto vf = [&](uint32_t i) { float f; std::memcpy(&f, &v[i], 4); return f; };
+                REXLOG_INFO("[native]   vs c0 ({:.3f} {:.3f} {:.3f} {:.3f}) c1 ({:.3f} {:.3f} {:.3f} {:.3f}) c2 ({:.3f} "
+                            "{:.3f} {:.3f} {:.3f}) c3 ({:.3f} {:.3f} {:.3f} {:.3f})",
+                            vf(0), vf(1), vf(2), vf(3), vf(4), vf(5), vf(6), vf(7), vf(8), vf(9), vf(10), vf(11),
+                            vf(12), vf(13), vf(14), vf(15));
+                const auto vfetch = regs->GetVertexFetch(0);
+                const float* vtx = memory->TranslatePhysical<const float*>(vfetch.address << 2);
+                auto bf = [&](uint32_t i) { uint32_t w; std::memcpy(&w, &vtx[i], 4); w = __builtin_bswap32(w); float f; std::memcpy(&f, &w, 4); return f; };
+                REXLOG_INFO("[native]   vf0 {:08X} size {} vertex0 ({:.3f} {:.3f} {:.3f} | {:.3f} {:.3f}) vertex1 ({:.3f} "
+                            "{:.3f} {:.3f} | {:.3f} {:.3f}) vertex2 ({:.3f} {:.3f} {:.3f} | {:.3f} {:.3f})",
+                            uint32_t(vfetch.address) << 2, uint32_t(vfetch.size), bf(0), bf(1), bf(2), bf(3), bf(4),
+                            bf(8), bf(9), bf(10), bf(11), bf(12), bf(16), bf(17), bf(18), bf(19), bf(20));
+              }
+              REXLOG_INFO("[native]   vs {:016X} depthcontrol {:08X} depth target {} sc_mode {:08X} vte {:08X} "
+                          "clip {:08X} vport scale ({:.1f} {:.1f} {:.3f}) offset ({:.1f} {:.1f} {:.3f}) "
+                          "window_offset {:08X} scissor_tl {:08X} br {:08X} prim {} count {}",
+                          setup.vs ? setup.vs->ucode_data_hash() : 0,
+                          (*regs)[rex::graphics::XE_GPU_REG_RB_DEPTHCONTROL],
+                          setup.targets.depth ? "yes" : "no",
+                          (*regs)[rex::graphics::XE_GPU_REG_PA_SU_SC_MODE_CNTL],
+                          (*regs)[rex::graphics::XE_GPU_REG_PA_CL_VTE_CNTL],
+                          (*regs)[rex::graphics::XE_GPU_REG_PA_CL_CLIP_CNTL],
+                          rf(rex::graphics::XE_GPU_REG_PA_CL_VPORT_XSCALE),
+                          rf(rex::graphics::XE_GPU_REG_PA_CL_VPORT_YSCALE),
+                          rf(rex::graphics::XE_GPU_REG_PA_CL_VPORT_ZSCALE),
+                          rf(rex::graphics::XE_GPU_REG_PA_CL_VPORT_XOFFSET),
+                          rf(rex::graphics::XE_GPU_REG_PA_CL_VPORT_YOFFSET),
+                          rf(rex::graphics::XE_GPU_REG_PA_CL_VPORT_ZOFFSET),
+                          (*regs)[rex::graphics::XE_GPU_REG_PA_SC_WINDOW_OFFSET],
+                          (*regs)[rex::graphics::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL],
+                          (*regs)[rex::graphics::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR],
+                          uint32_t((*regs)[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR] & 0x3F),
+                          (*regs)[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR] >> 16);
+              static std::unordered_set<uint64_t> dumped;
+              for (const rex::graphics::Shader* sh : {static_cast<const rex::graphics::Shader*>(setup.vs),
+                                                      static_cast<const rex::graphics::Shader*>(setup.ps)}) {
+                if (sh && dumped.insert(sh->ucode_data_hash()).second) {
+                  const auto& u = sh->ucode_data();
+                  if (FILE* f = std::fopen(fmt::format("ucode_{}_{:016X}.bin",
+                                                       sh->type() == xenos::ShaderType::kPixel ? "ps" : "vs",
+                                                       sh->ucode_data_hash()).c_str(), "wb")) {
+                    std::fwrite(u.data(), 4, u.size(), f);
+                    std::fclose(f);
+                  }
+                }
+              }
+              REXLOG_INFO("[native]   ps {:016X} blend0 {:08X} color_mask {:08X} colorcontrol {:08X} "
+                          "pass color0 {} | c0 ({:.3f} {:.3f} {:.3f} {:.3f}) c1 ({:.3f} {:.3f} {:.3f} {:.3f}) "
+                          "c2 ({:.3f} {:.3f} {:.3f} {:.3f}) c3 ({:.3f} {:.3f} {:.3f} {:.3f}) c4 ({:.3f} {:.3f} "
+                          "{:.3f} {:.3f})",
+                          setup.ps ? setup.ps->ucode_data_hash() : 0,
+                          (*regs)[rex::graphics::XE_GPU_REG_RB_BLENDCONTROL0],
+                          (*regs)[rex::graphics::XE_GPU_REG_RB_COLOR_MASK],
+                          (*regs)[rex::graphics::XE_GPU_REG_RB_COLORCONTROL],
+                          setup.targets.color[0]
+                              ? fmt::format("base {} pitch {} msaa {} {}x{} surface_info {:08X} color_info {:08X}",
+                                            setup.targets.color[0]->key.base_tiles,
+                                            setup.targets.color[0]->key.pitch,
+                                            setup.targets.color[0]->last_draw_guest_msaa,
+                                            setup.targets.color[0]->width, setup.targets.color[0]->height,
+                                            (*regs)[rex::graphics::XE_GPU_REG_RB_SURFACE_INFO],
+                                            (*regs)[rex::graphics::XE_GPU_REG_RB_COLOR_INFO])
+                              : std::string("no"),
+                          fl(0), fl(1), fl(2), fl(3), fl(4), fl(5), fl(6),
+                          fl(7), fl(8), fl(9), fl(10), fl(11), fl(12), fl(13), fl(14), fl(15), fl(16), fl(17),
+                          fl(18), fl(19));
+            }
+          }
+        }
         tb.valid_until = std::min(tb.valid_until, slot_valid_until);
         if (tb.view_count < 24) {
           tb.views[tb.view_count] = info.imageView;
@@ -4523,8 +4792,9 @@ bool Renderer::Impl::GetFastClearRectangle(StencilClearRect& rect, bool require_
       x /= w;
       y /= w;
     }
-    xs[i] = (x * scale_x + offset_x) * (st.scene_clear_view ? 2.0f : 1.0f);
-    ys[i] = y * scale_y + offset_y;
+    xs[i] = (x * scale_x + offset_x) *
+            (st.scene_clear_view || st.msaa4x_redirect ? 2.0f : 1.0f);
+    ys[i] = (y * scale_y + offset_y) * (st.msaa4x_redirect ? 2.0f : 1.0f);
     // Partial pixel/sample coverage requires a shader transfer, not a clear.
     if (!std::isfinite(xs[i]) || !std::isfinite(ys[i]) ||
         std::abs(xs[i]) > 16384.0f || std::abs(ys[i]) > 16384.0f ||
@@ -4757,6 +5027,7 @@ void Renderer::Impl::MirrorZeroDepthColorClear() {
 // update both images. Mirror only after interpreting the vertex and pixel
 // shaders for this draw proves the complete color output is zero.
 void Renderer::Impl::MirrorZeroColorAliasClear() {
+  if (!REXCVAR_GET(nx_native_alias_clears)) return;
   const DrawSetup& st = setup;
   const RegisterFile& r = *regs;
   RenderTarget* source = st.targets.color[0];
@@ -4924,6 +5195,171 @@ void Renderer::Impl::MirrorZeroColorAliasClear() {
 
 // --- Resolves ------------------------------------------------------------------------
 
+void Renderer::Impl::ScheduleResolveReadback(RenderTarget* source, int32_t x0, int32_t y0,
+                                             uint32_t width, uint32_t height) {
+  const RegisterFile& r = *regs;
+  auto dest_info = r.Get<reg::RB_COPY_DEST_INFO>();
+  if (dest_info.copy_dest_format != xenos::ColorFormat::k_8_8_8_8 &&
+      dest_info.copy_dest_format != xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16) {
+    return;
+  }
+  const uint32_t dest_address = r[rex::graphics::XE_GPU_REG_RB_COPY_DEST_BASE] & 0x1FFFFFFF;
+  auto [dest_it, dest_new] = small_resolve_dests.try_emplace(dest_address, false);
+  if (dest_it->second) return;  // Sampled in 2D: the host resolve image serves it.
+  if (small_resolve_dests.size() > 4096) small_resolve_dests.clear();
+  draw_util::ResolveInfo info{};
+  if (!draw_util::GetResolveInfo(r, *memory, 1, 1, false, false, info) ||
+      !info.copy_dest_extent_length) {
+    return;
+  }
+  width = std::min({width, uint32_t(info.coordinate_info.width_div_8) * 8,
+                    source->width - std::min(uint32_t(x0), source->width)});
+  height = std::min({height, info.height_div_8 * 8,
+                     source->height - std::min(uint32_t(y0), source->height)});
+  if (!width || !height) return;
+  ResolveReadback rb;
+  if (!rex::ui::vulkan::util::CreateDedicatedAllocationBuffer(
+          device, VkDeviceSize(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          rex::ui::vulkan::util::MemoryPurpose::kReadback, rb.buffer, rb.memory)) {
+    return;
+  }
+  BeginRecording();
+  DrainRecorder();
+  EndPass();
+  VkCommandBuffer c = cmd();
+  VkMemoryBarrier before = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT |
+                                VK_ACCESS_SHADER_WRITE_BIT,
+                            VK_ACCESS_TRANSFER_READ_BIT};
+  dfn().vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                    VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0,
+                             nullptr);
+  VkBufferImageCopy region = {};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageOffset = {x0, y0, 0};
+  region.imageExtent = {width, height, 1};
+  dfn().vkCmdCopyImageToBuffer(c, source->image, VK_IMAGE_LAYOUT_GENERAL, rb.buffer, 1, &region);
+  VkMemoryBarrier after = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+  dfn().vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                             1, &after, 0, nullptr, 0, nullptr);
+  rb.submission = submission_number;
+  rb.width = width;
+  rb.height = height;
+  rb.dest_base = info.copy_dest_base;
+  rb.pitch_aligned = info.copy_dest_coordinate_info.pitch_aligned_div_32 * 32;
+  rb.offset_x = info.copy_dest_coordinate_info.offset_x_div_8 * 8;
+  rb.offset_y = info.copy_dest_coordinate_info.offset_y_div_8 * 8;
+  rb.endian = uint32_t(dest_info.copy_dest_endian);
+  rb.swap = dest_info.copy_dest_swap != 0;
+  static uint32_t logged = 0;
+  if (logged < 8) {
+    ++logged;
+    REXLOG_INFO("[native] resolve readback {:08X}: {}x{} from ({},{}) pitch {} offset ({},{}) "
+                "endian {} swap {}",
+                rb.dest_base, width, height, x0, y0, rb.pitch_aligned, rb.offset_x, rb.offset_y,
+                rb.endian, rb.swap);
+  }
+  resolve_readbacks.push_back(rb);
+}
+
+void Renderer::Impl::FinishResolveReadbacks(uint64_t completed_submission) {
+  for (size_t i = 0; i < resolve_readbacks.size();) {
+    ResolveReadback& rb = resolve_readbacks[i];
+    if (rb.submission > completed_submission) {
+      ++i;
+      continue;
+    }
+    void* mapping = nullptr;
+    if (dfn().vkMapMemory(vk, rb.memory, 0, VK_WHOLE_SIZE, 0, &mapping) == VK_SUCCESS) {
+      const uint8_t* src = static_cast<const uint8_t*>(mapping);
+      uint8_t* dest = memory->TranslatePhysical<uint8_t*>(rb.dest_base);
+      const auto endian = xenos::Endian(rb.endian & 3);
+      for (uint32_t y = 0; y < rb.height; ++y) {
+        for (uint32_t x = 0; x < rb.width; ++x) {
+          const uint8_t* p = src + (size_t(y) * rb.width + x) * 4;
+          uint32_t red = p[0], blue = p[2];
+          if (rb.swap) std::swap(red, blue);
+          uint32_t word = red | (uint32_t(p[1]) << 8) | (blue << 16) | (uint32_t(p[3]) << 24);
+          word = xenos::GpuSwap(word, endian);
+          const int32_t offset = rex::graphics::texture_util::GetTiledOffset2D(
+              int32_t(rb.offset_x + x), int32_t(rb.offset_y + y), rb.pitch_aligned, 2);
+          if (offset < 0 || uint64_t(rb.dest_base) + uint32_t(offset) + 4 > 0x20000000u) continue;
+          std::memcpy(dest + offset, &word, 4);
+        }
+      }
+      dfn().vkUnmapMemory(vk, rb.memory);
+    }
+    dfn().vkDestroyBuffer(vk, rb.buffer, nullptr);
+    dfn().vkFreeMemory(vk, rb.memory, nullptr);
+    resolve_readbacks[i] = resolve_readbacks.back();
+    resolve_readbacks.pop_back();
+  }
+}
+
+// Debug: read a render target back (synchronously) and write it as raw bytes
+// next to the log, for the one-frame dump only.
+void Renderer::Impl::DumpRenderTarget(RenderTarget* rt, const char* tag) {
+  if (!rt) return;
+  uint32_t bpp = 4;
+  switch (rt->format) {
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R16G16B16A16_SNORM:
+    case VK_FORMAT_R32G32_SFLOAT:
+      bpp = 8;
+      break;
+    default:
+      break;
+  }
+  const bool depth = rt->key.is_depth != 0;
+  const VkDeviceSize size = VkDeviceSize(rt->width) * rt->height * bpp;
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  if (!rex::ui::vulkan::util::CreateDedicatedAllocationBuffer(
+          device, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          rex::ui::vulkan::util::MemoryPurpose::kReadback, buffer, memory)) {
+    return;
+  }
+  BeginRecording();
+  EndPass();
+  VkCommandBuffer c = cmd();
+  VkMemoryBarrier before = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                            VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+  dfn().vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0,
+                             nullptr);
+  VkBufferImageCopy region = {};
+  region.imageSubresource = {VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                      : VK_IMAGE_ASPECT_COLOR_BIT),
+                             0, 0, 1};
+  region.imageExtent = {rt->width, rt->height, 1};
+  dfn().vkCmdCopyImageToBuffer(c, rt->image, VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &region);
+  VkMemoryBarrier after = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+  dfn().vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                             1, &after, 0, nullptr, 0, nullptr);
+  Submit();
+  WaitSubmission(submissions[submission_number % kSubmissionSlots]);
+  void* mapping = nullptr;
+  if (dfn().vkMapMemory(vk, memory, 0, VK_WHOLE_SIZE, 0, &mapping) == VK_SUCCESS) {
+    std::string name = fmt::format("dump_{:03}_{}_b{}p{}f{}m{}{}_{}x{}x{}.raw", g_dump_index++,
+                                   tag, rt->key.base_tiles, rt->key.pitch, rt->key.format,
+                                   rt->key.guest_msaa, depth ? "z" : "c", rt->width, rt->height,
+                                   bpp);
+    if (FILE* f = std::fopen(name.c_str(), "wb")) {
+      std::fwrite(mapping, 1, size_t(size), f);
+      std::fclose(f);
+    }
+    dfn().vkUnmapMemory(vk, memory);
+    REXLOG_INFO("[dump] image {} vkformat {}", name, uint32_t(rt->format));
+  }
+  dfn().vkDestroyBuffer(vk, buffer, nullptr);
+  dfn().vkFreeMemory(vk, memory, nullptr);
+  BeginRecording();
+}
+
 void Renderer::Impl::Resolve() {
   const RegisterFile& r = *regs;
   auto copy_control = r.Get<reg::RB_COPY_CONTROL>();
@@ -4993,6 +5429,30 @@ void Renderer::Impl::Resolve() {
   }
   RenderTarget* source = GetRenderTarget(source_key, uint32_t(y1));
   if (!source) return;
+  if (g_dump_frame) {
+    auto dest_info_d = r.Get<reg::RB_COPY_DEST_INFO>();
+    auto dest_pitch_d = r.Get<reg::RB_COPY_DEST_PITCH>();
+    REXLOG_INFO("[dump] resolve {} src b{}p{}f{}m{} depth {} surf_msaa {} rect ({},{})-({},{}) "
+                "cmd {} sample {} clear c{} d{} dest {:08X} fmt {} pitch {}x{} clearcolor {:08X}",
+                g_dump_index++, source_key.base_tiles, source_key.pitch, source_key.format,
+                source_key.guest_msaa, is_depth, uint32_t(surface_info.msaa_samples), x0, y0, x1, y1,
+                uint32_t(copy_control.copy_command), uint32_t(copy_control.copy_sample_select),
+                uint32_t(copy_control.color_clear_enable), uint32_t(copy_control.depth_clear_enable),
+                r[rex::graphics::XE_GPU_REG_RB_COPY_DEST_BASE], uint32_t(dest_info_d.copy_dest_format),
+                uint32_t(dest_pitch_d.copy_dest_pitch), uint32_t(dest_pitch_d.copy_dest_height),
+                r[rex::graphics::XE_GPU_REG_RB_COLOR_CLEAR]);
+    DumpRenderTarget(source, "resolve");
+    c = cmd();
+  }
+  if (!is_depth && (copy_control.copy_command == xenos::CopyCommand::kRaw ||
+                    copy_control.copy_command == xenos::CopyCommand::kConvert)) {
+    const uint32_t limit = REXCVAR_GET(nx_native_readback_resolve_pixels);
+    const uint32_t rect_w = uint32_t(x1 - x0), rect_h = uint32_t(y1 - y0);
+    if (limit && rect_w * rect_h <= limit && source->format == VK_FORMAT_R8G8B8A8_UNORM) {
+      ScheduleResolveReadback(source, x0, y0, rect_w, rect_h);
+      c = cmd();
+    }
+  }
   c = cmd();
   uint32_t width = uint32_t(x1 - x0);
   uint32_t height = std::min(uint32_t(y1 - y0), source->height - std::min(uint32_t(y0), source->height));
@@ -5818,6 +6278,18 @@ void Renderer::Impl::FlushResolveBarrier() {
 
 void Renderer::Impl::Swap(rex::ui::Presenter* presenter, uint32_t frontbuffer, uint32_t width,
                           uint32_t height) {
+  if (g_dump_frame) {
+    REXLOG_INFO("[dump] end of frame {}", frame);
+    g_dump_frame = false;
+  } else if (!(frame % 30)) {
+    std::error_code dump_ec;
+    if (std::filesystem::exists("dumpframe", dump_ec)) {
+      std::filesystem::remove("dumpframe", dump_ec);
+      g_dump_frame = true;
+      g_dump_index = 0;
+      REXLOG_INFO("[dump] begin frame {}", frame + 1);
+    }
+  }
   const uint32_t packet_width = width;
   const uint32_t packet_height = height;
   // VdSwap describes the frontbuffer in texture fetch constant 0, swizzle
@@ -5863,9 +6335,30 @@ void Renderer::Impl::Swap(rex::ui::Presenter* presenter, uint32_t frontbuffer, u
         skipped += v - last_skips[i];
         last_skips[i] = v;
       }
-      REXLOG_INFO("[native] {:.1f} fps, {} draws/frame, {} skipped (reason:count{}); frontbuffer {:08X}{}",
+      const TextureCacheStats& t = textures.stats();
+      static TextureCacheStats lt{};
+      static uint64_t last_pipelines = 0, last_shaders = 0;
+      REXLOG_INFO("[native] {:.1f} fps, {} draws/frame, {} skipped (reason:count{}); frontbuffer {:08X}{}; "
+                  "textures: {} uploads, {} created, {} pending, {} unsupported, {} resolved hits, {} live; "
+                  "{} pipelines, {} shaders new",
                   frames / s, frames ? (draws - last_draws) / frames : 0, skipped, skips.empty() ? " none" : skips,
-                  address, source_view ? "" : " NOT RESOLVED");
+                  address, source_view ? "" : " NOT RESOLVED", t.uploads - lt.uploads, t.created - lt.created,
+                  t.pending - lt.pending, t.unsupported - lt.unsupported, t.resolved_hits - lt.resolved_hits,
+                  t.live_textures, stats().pipelines_created - last_pipelines,
+                  stats().shaders_translated - last_shaders);
+      {
+        std::vector<std::pair<uint64_t, uint64_t>> top(g_draws_by_ps.begin(), g_draws_by_ps.end());
+        std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.second > b.second; });
+        std::string t4;
+        for (size_t i = 0; i < top.size() && i < 6; ++i) {
+          t4 += fmt::format(" {:016X}:{}", top[i].first, top[i].second);
+        }
+        REXLOG_INFO("[native]   {} distinct (ps^pitch) drawn, top:{}", top.size(), t4);
+        g_draws_by_ps.clear();
+      }
+      lt = t;
+      last_pipelines = stats().pipelines_created;
+      last_shaders = stats().shaders_translated;
       frames = 0;
       last_draws = draws;
       last = now;
@@ -6226,6 +6719,14 @@ void Renderer::Flush() {
 
 void Renderer::KickRecorder() {
   if (impl_) impl_->KickRecorder();
+}
+
+bool Renderer::HasPendingReadbacks() const {
+  return impl_ && !impl_->resolve_readbacks.empty() && REXCVAR_GET(nx_native_readback_sync);
+}
+
+void Renderer::FlushReadbacks() {
+  if (impl_) impl_->FlushReadbacks();
 }
 
 void Renderer::Shutdown() {

@@ -11,7 +11,7 @@
 #   cmake --build wtno/out/sw --target wtno
 
 cmake_minimum_required(VERSION 3.25)
-project(wtno_nx VERSION 0.4.0 LANGUAGES CXX)
+project(wtno_nx VERSION 0.5.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
