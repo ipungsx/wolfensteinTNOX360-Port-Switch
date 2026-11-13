@@ -628,14 +628,19 @@ struct Renderer::Impl {
   // submission completes.
   struct ResolveReadback {
     uint64_t submission = 0;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0;  // in readback_buffer
     uint32_t width = 0, height = 0;
     uint32_t dest_base = 0, pitch_aligned = 0, offset_x = 0, offset_y = 0;
     uint32_t endian = 0;
     bool swap = false;
   };
   std::vector<ResolveReadback> resolve_readbacks;
+  // One persistently mapped buffer for all of them, used as a ring.
+  static constexpr VkDeviceSize kReadbackBufferSize = 2u << 20;
+  VkBuffer readback_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory readback_memory = VK_NULL_HANDLE;
+  uint8_t* readback_mapping = nullptr;
+  VkDeviceSize readback_head = 0;
   // Small resolve destinations a draw samples as a 2D texture: those are served
   // from the host resolve images, so they need no read-back.
   std::unordered_map<uint32_t, bool> small_resolve_dests;
@@ -2367,6 +2372,14 @@ void Renderer::Impl::Shutdown() {
     WaitSubmission(s);
   }
   vkDeviceWaitIdle(vk);
+  resolve_readbacks.clear();
+  if (readback_buffer) {
+    dfn().vkDestroyBuffer(vk, readback_buffer, nullptr);
+    dfn().vkFreeMemory(vk, readback_memory, nullptr);
+    readback_buffer = VK_NULL_HANDLE;
+    readback_memory = VK_NULL_HANDLE;
+    readback_mapping = nullptr;
+  }
   textures.Shutdown();
   for (auto& [key, rt] : render_targets) {
     if (rt->stencil_sample_view) dfn().vkDestroyImageView(vk, rt->stencil_sample_view, nullptr);
@@ -3453,6 +3466,24 @@ bool Renderer::Impl::BuildDrawSetup(uint32_t initiator_value) {
         (base == 0 || base == 1024)) rows = std::max(rows, 720u);
     return std::min(needed_height, rows);
   };
+  // A 4x clear view covers the whole EDRAM range below its base (its scissor is
+  // the 8192 default). Drawn into an existing single-sample alias it must not
+  // grow that image (a 1280x2048 depth target with ZCULL instead of 1280x720).
+  const auto redirect_cap = [&](RenderTargetKey key, uint32_t height) {
+    if (!st.msaa4x_redirect) return height;
+    if (!key.is_depth) {
+      auto format = xenos::GetStorageColorFormat(xenos::ColorRenderTargetFormat(key.format));
+      if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+        format = xenos::ColorRenderTargetFormat::k_8_8_8_8;
+      }
+      key.format = uint32_t(format);
+    }
+    auto existing = render_targets.find(key);
+    if (existing != render_targets.end()) {
+      return std::min(height, existing->second->height);
+    }
+    return std::min(height, 736u);
+  };
   for (uint32_t i = 0; i < 4; ++i) {
     if (!((color_mask >> (4 * i)) & 0xF)) continue;
     auto color_info = r.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[i]);
@@ -3469,7 +3500,7 @@ bool Renderer::Impl::BuildDrawSetup(uint32_t initiator_value) {
     uint32_t rows = pitch_tiles ? (2048 - std::min(key.base_tiles, 2047u)) / pitch_tiles *
                                       (guest_msaa >= 1 ? 8 : 16)
                                 : 2048;
-    targets.color[i] = GetRenderTarget(key, target_height(key.base_tiles, rows));
+    targets.color[i] = GetRenderTarget(key, redirect_cap(key, target_height(key.base_tiles, rows)));
   }
   if (depth_used) {
     auto depth_info = r.Get<reg::RB_DEPTH_INFO>();
@@ -3484,7 +3515,7 @@ bool Renderer::Impl::BuildDrawSetup(uint32_t initiator_value) {
     uint32_t rows = pitch_tiles ? (2048 - std::min(key.base_tiles, 2047u)) / pitch_tiles *
                                       (guest_msaa >= 1 ? 8 : 16)
                                 : 2048;
-    targets.depth = GetRenderTarget(key, target_height(key.base_tiles, rows));
+    targets.depth = GetRenderTarget(key, redirect_cap(key, target_height(key.base_tiles, rows)));
   }
   // Creating a render target above bumped rt_generation; this setup is built
   // against the new ones.
@@ -3819,7 +3850,7 @@ void Renderer::Impl::Draw(const uint32_t* immediate_indices, uint32_t immediate_
     // Per report: draws by (pixel shader, target pitch), the 4 commonest printed by Swap.
     const uint64_t k = (st.ps ? st.ps->ucode_data_hash() : 0) ^
                        (uint64_t(st.targets.color[0] ? st.targets.color[0]->key.pitch : 0) << 48);
-    if (++g_draws_by_ps[k] == 1 && st.ps) {
+    if (++g_draws_by_ps[k] == 1 && st.ps && kTraceOutput) {
       static std::unordered_set<uint64_t> seen;
       if (seen.insert(k).second) {
         REXLOG_INFO("[native] new (ps^pitch) {:016X}: ps {:016X} vs {:016X} pitch {} blend0 {:08X} mask {:08X} "
@@ -5217,12 +5248,33 @@ void Renderer::Impl::ScheduleResolveReadback(RenderTarget* source, int32_t x0, i
   height = std::min({height, info.height_div_8 * 8,
                      source->height - std::min(uint32_t(y0), source->height)});
   if (!width || !height) return;
-  ResolveReadback rb;
-  if (!rex::ui::vulkan::util::CreateDedicatedAllocationBuffer(
-          device, VkDeviceSize(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          rex::ui::vulkan::util::MemoryPurpose::kReadback, rb.buffer, rb.memory)) {
-    return;
+  const VkDeviceSize bytes = VkDeviceSize(width) * height * 4;
+  if (bytes > kReadbackBufferSize / 4) return;
+  if (!readback_buffer) {
+    if (!rex::ui::vulkan::util::CreateDedicatedAllocationBuffer(
+            device, kReadbackBufferSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            rex::ui::vulkan::util::MemoryPurpose::kReadback, readback_buffer, readback_memory)) {
+      readback_buffer = VK_NULL_HANDLE;
+      return;
+    }
+    void* mapping = nullptr;
+    if (dfn().vkMapMemory(vk, readback_memory, 0, VK_WHOLE_SIZE, 0, &mapping) != VK_SUCCESS) {
+      dfn().vkDestroyBuffer(vk, readback_buffer, nullptr);
+      dfn().vkFreeMemory(vk, readback_memory, nullptr);
+      readback_buffer = VK_NULL_HANDLE;
+      readback_memory = VK_NULL_HANDLE;
+      return;
+    }
+    readback_mapping = static_cast<uint8_t*>(mapping);
   }
+  if (readback_head + bytes > kReadbackBufferSize) {
+    // Wrapping: what is still pending in the ring must land first.
+    FlushReadbacks();
+    readback_head = 0;
+  }
+  ResolveReadback rb;
+  rb.offset = readback_head;
+  readback_head = (readback_head + bytes + 255) & ~VkDeviceSize(255);
   BeginRecording();
   DrainRecorder();
   EndPass();
@@ -5237,10 +5289,12 @@ void Renderer::Impl::ScheduleResolveReadback(RenderTarget* source, int32_t x0, i
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0,
                              nullptr);
   VkBufferImageCopy region = {};
+  region.bufferOffset = rb.offset;
   region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   region.imageOffset = {x0, y0, 0};
   region.imageExtent = {width, height, 1};
-  dfn().vkCmdCopyImageToBuffer(c, source->image, VK_IMAGE_LAYOUT_GENERAL, rb.buffer, 1, &region);
+  dfn().vkCmdCopyImageToBuffer(c, source->image, VK_IMAGE_LAYOUT_GENERAL, readback_buffer, 1,
+                               &region);
   VkMemoryBarrier after = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
   dfn().vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
@@ -5272,9 +5326,11 @@ void Renderer::Impl::FinishResolveReadbacks(uint64_t completed_submission) {
       ++i;
       continue;
     }
-    void* mapping = nullptr;
-    if (dfn().vkMapMemory(vk, rb.memory, 0, VK_WHOLE_SIZE, 0, &mapping) == VK_SUCCESS) {
-      const uint8_t* src = static_cast<const uint8_t*>(mapping);
+    {
+      VkMappedMemoryRange range = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr,
+                                   readback_memory, 0, VK_WHOLE_SIZE};
+      dfn().vkInvalidateMappedMemoryRanges(vk, 1, &range);
+      const uint8_t* src = readback_mapping + rb.offset;
       uint8_t* dest = memory->TranslatePhysical<uint8_t*>(rb.dest_base);
       const auto endian = xenos::Endian(rb.endian & 3);
       for (uint32_t y = 0; y < rb.height; ++y) {
@@ -5290,10 +5346,7 @@ void Renderer::Impl::FinishResolveReadbacks(uint64_t completed_submission) {
           std::memcpy(dest + offset, &word, 4);
         }
       }
-      dfn().vkUnmapMemory(vk, rb.memory);
     }
-    dfn().vkDestroyBuffer(vk, rb.buffer, nullptr);
-    dfn().vkFreeMemory(vk, rb.memory, nullptr);
     resolve_readbacks[i] = resolve_readbacks.back();
     resolve_readbacks.pop_back();
   }
