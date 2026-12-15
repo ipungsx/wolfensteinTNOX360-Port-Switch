@@ -37,7 +37,7 @@
 #include <string>
 #include <unordered_set>
 
-REXCVAR_DEFINE_BOOL(wtno_shader_dump, false, "DS2",
+REXCVAR_DEFINE_BOOL(wtno_shader_dump, true, "WTNO",
                     "Write every shader container the game creates to shaders_dump/ next to the executable.");
 
 namespace {
