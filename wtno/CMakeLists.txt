@@ -1,97 +1,79 @@
-# wtno-nx - Wolfenstein: The New Order (Xbox 360) on the Nintendo Switch, drawn with Vulkan (Mesa/NVK on Horizon).
+# wtno - Wolfenstein: The New Order (Xbox 360) on the Nintendo Switch, as a homebrew NRO.
 #
-# The build follows F.E.A.R. NX (infriker/fear-nx): the ReXGlue 0.10.0 SDK pinned there (third_party/rexglue-sdk,
-# with its native-vulkan snapshot and overlays, plus sdk-patches/ of this project), the Mesa/NVK archives for Horizon
-# (REXGLUE_SWITCH_NVK_SDK) and the app-owned Vulkan renderer (src/native).
+# Modelled on ds2-nx (https://github.com/VasilkovND/ds2-nx). Unlike Dead Space 2, no recompiled tree of this game
+# exists anywhere: tools/codegen.sh generates it from YOUR default.xex with ReXGlue v0.10.0 (recomp/).
 #
+# Configure (Switch; tools/build_linux.sh does all of this):
 #   cmake -S wtno -B wtno/out/sw -G Ninja -DCMAKE_BUILD_TYPE=Release \
-#     -DCMAKE_TOOLCHAIN_FILE=wtno/tools/switch/toolchain.cmake \
-#     -DREXSDK_DIR=$PWD/third_party/rexglue-sdk -DREXGLUE_SWITCH_NVK_SDK=$PWD/sdk/nvk \
-#     -DWTNO_GENERATED_DIR=$PWD/wtno/recomp/generated/default
-#   cmake --build wtno/out/sw --target wtno
+#     -DCMAKE_TOOLCHAIN_FILE=tools/switch/cmake/switch-devkitA64.cmake \
+#     -DREXSDK_DIR=$PWD/sdk -DCCO_GEN_DIR=$PWD/wtno/recomp/generated/default -DREXGLUE_SWITCH_DEKO3D=ON
+#   cmake --build wtno/out/sw
 
 cmake_minimum_required(VERSION 3.25)
-project(wtno_nx VERSION 0.5.0 LANGUAGES CXX)
+project(wtno LANGUAGES CXX)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/rexglue-sdk" CACHE PATH "Pinned ReXGlue 0.10 source")
-set(WTNO_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/recomp/generated/default" CACHE PATH
-    "Codegen output of your own default.xex (tools/codegen.sh)")
-if(NOT EXISTS "${WTNO_GENERATED_DIR}/sources.cmake")
-    message(FATAL_ERROR "Generate the recompiled code from your default.xex first (no sources.cmake under "
-                        "'${WTNO_GENERATED_DIR}').")
-endif()
-add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
-include("${WTNO_GENERATED_DIR}/sources.cmake")
+include(cmake/wtno_switch.cmake)
 
-# The recompiled game: compiled as generated, with the GCC alias fix of src/wtno_nx_pch.h. wtno_register.cpp is one
-# function of ~92,000 SetFunction calls run once at boot: unoptimized it builds in minutes and costs nothing.
-set(wtno_tables "")
-set(wtno_units "")
-foreach(source IN LISTS GENERATED_SOURCES)
-    get_filename_component(name "${source}" NAME)
-    if(name MATCHES "^wtno_recomp[.][0-9]+[.]cpp$")
-        list(APPEND wtno_units "${source}")
-    else()
-        list(APPEND wtno_tables "${source}")
-    endif()
-endforeach()
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    set_source_files_properties("${WTNO_GENERATED_DIR}/wtno_register.cpp"
-        PROPERTIES COMPILE_OPTIONS "-O0" SKIP_PRECOMPILE_HEADERS ON)
-else()
-    set_source_files_properties("${WTNO_GENERATED_DIR}/wtno_register.cpp"
-        PROPERTIES COMPILE_OPTIONS "-O1" SKIP_PRECOMPILE_HEADERS ON)
-endif()
-add_library(wtno_tables OBJECT ${wtno_tables})
-add_library(wtno_recomp OBJECT ${wtno_units})
-foreach(target IN ITEMS wtno_recomp wtno_tables)
-    target_include_directories(${target} PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${WTNO_GENERATED_DIR}")
-    target_link_libraries(${target} PRIVATE rex::runtime)
-    target_precompile_headers(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/wtno_nx_pch.h")
-    target_compile_options(${target} PRIVATE -g0 -ffp-contract=off -fno-tree-slp-vectorize -fno-tree-vectorize)
-endforeach()
-
-set(WTNO_HOST_SOURCES
+set(WTNO_SOURCES
     src/main.cpp
-    src/disco.cpp
-    src/native/native_system.cpp
-    src/native/native_renderer.cpp
-    src/native/native_textures.cpp
-    src/native/native_geometry_shaders.cpp)
-add_executable(wtno ${WTNO_HOST_SOURCES})
-target_include_directories(wtno PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${WTNO_GENERATED_DIR}"
-    "${REXSDK_DIR}/thirdparty/imgui"
-    "${REXSDK_DIR}/src/graphics"
-    "${REXSDK_DIR}/thirdparty/glslang"
-    "${REXSDK_DIR}/thirdparty/xxHash"
-    "${REXSDK_DIR}/thirdparty/renderdoc")
-target_link_libraries(wtno PRIVATE wtno_tables wtno_recomp)
-target_compile_definitions(wtno PRIVATE WTNO_VERSION="${PROJECT_VERSION}")
+    src/wtno_cpu.cpp
+    src/wtno_disco.cpp
+)
+list(APPEND WTNO_SOURCES
+    src/wtno_shader_dump.cpp
+    src/wtno_shaders.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../shaders/ds_shader_library.cpp)
+if(REXGLUE_PLATFORM_SWITCH)
+    list(APPEND WTNO_SOURCES src/wtno_menu.cpp)
+else()
+    # Desktop build (tests on a PC): no options overlay. The shader collection works the same as on the Switch.
+    list(APPEND WTNO_SOURCES src/wtno_host.cpp)
+    set_source_files_properties(src/wtno_shader_dump.cpp PROPERTIES COMPILE_DEFINITIONS XXH_INLINE_ALL)
+endif()
+if(REXGLUE_SWITCH_DEKO3D)
+    list(APPEND WTNO_SOURCES src/wtno_gpu.cpp)
+endif()
+
+add_executable(wtno ${WTNO_SOURCES})
+
+if(REXGLUE_SWITCH_DEKO3D)
+    wtno_setup_target(wtno)
+    rexglue_switch_add_deko3d(wtno)
+    target_compile_definitions(wtno PRIVATE WTNO_DEKO3D=1)
+else()
+    wtno_setup_target(wtno GPU_PLUGINS xenos)
+endif()
+
+target_include_directories(wtno PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
+                           ${REXSDK_DIR}/thirdparty/xxHash)
+
+set(WTNO_VERSION "0.3.8")
+execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                OUTPUT_VARIABLE WTNO_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT WTNO_COMMIT)
+    set(WTNO_COMMIT "unknown")
+endif()
+target_compile_definitions(wtno PRIVATE WTNO_VERSION="${WTNO_VERSION}" WTNO_COMMIT="${WTNO_COMMIT}")
+
+# Debug modes (ZL + ZR shortcuts, telemetria.flag) are ON while the port is being brought up.
+option(WTNO_DEPURACION "Debug modes: ZL + ZR shortcuts, telemetria.flag" ON)
+target_compile_definitions(wtno PRIVATE WTNO_DEPURACION=$<BOOL:${WTNO_DEPURACION}>)
 
 if(REXGLUE_PLATFORM_SWITCH)
-    rexglue_switch_configure_target(wtno GPU_PLUGINS xenos)
-    if(REXGLUE_SWITCH_NVK_SDK AND NOT REXGLUE_SWITCH_NVK_SOURCE)
-        target_link_directories(wtno BEFORE PRIVATE "${REXGLUE_SWITCH_NVK_SDK}/lib")
-        foreach(archive IN ITEMS libvulkan.a libnak_rs.a)
-            if(EXISTS "${REXGLUE_SWITCH_NVK_SDK}/lib/${archive}")
-                set_property(TARGET wtno APPEND PROPERTY LINK_DEPENDS "${REXGLUE_SWITCH_NVK_SDK}/lib/${archive}")
-            endif()
-        endforeach()
-    endif()
+    # Homebrew Menu icon: the game's own title image from YOUR default.xex when tools/make_icon.py has made
+    # assets/icon.jpg (never committed); otherwise res/icon.jpg, ours, with nothing from the game.
+    option(WTNO_ICON_DEL_DISCO "Homebrew menu icon from your own disc (assets/icon.jpg)" ON)
     set(WTNO_ICON "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.jpg")
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.jpg")
+    if(WTNO_ICON_DEL_DISCO AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.jpg")
         set(WTNO_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.jpg")
     endif()
-    rexglue_switch_add_nro(wtno NAME "Wolfenstein: The New Order" AUTHOR "ipungsx"
-        VERSION "${PROJECT_VERSION}" ICON "${WTNO_ICON}")
-else()
-    # Desktop build (tests on a PC, same renderer through the desktop Vulkan driver). The renderer uses the Xenos
-    # plugin's translator and Vulkan helpers directly, so the plugin is linked, not only loaded.
-    target_link_libraries(wtno PRIVATE rex::runtime rexgpu-xenos xxhash)
-    rexglue_configure_target(wtno GPU_PLUGINS xenos)
+    message(STATUS "wtno: icon ${WTNO_ICON}")
+    rexglue_switch_add_nro(wtno
+        NAME "Wolfenstein: The New Order"
+        AUTHOR "ipungsx"
+        VERSION "${WTNO_VERSION}"
+        ICON "${WTNO_ICON}")
 endif()

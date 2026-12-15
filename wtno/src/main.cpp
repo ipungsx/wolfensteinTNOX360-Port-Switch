@@ -1,5 +1,5 @@
-// wtno-nx - Wolfenstein: The New Order (Xbox 360) on the Nintendo Switch.
-// The recompiled code is generated from your default.xex with ReXGlue v0.10.0 (recomp/).
+// wtno - Wolfenstein: The New Order (Xbox 360) on the Nintendo Switch.
+// The recompiled code is generated from your default.xex by tools/codegen.sh (ReXGlue v0.10.0).
 
 #include "wtno_init.h"
 

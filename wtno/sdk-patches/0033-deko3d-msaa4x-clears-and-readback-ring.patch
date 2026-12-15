@@ -1,0 +1,66 @@
+diff --git a/src/x360/deko/destinos.cpp b/src/x360/deko/destinos.cpp
+index c411c02..f328a6e 100644
+--- a/src/x360/deko/destinos.cpp
++++ b/src/x360/deko/destinos.cpp
+@@ -139,8 +139,8 @@ using deko::ContextoSalidaDeko3d;
+ 
+ constexpr uint32_t kAltoMaximoDestino = 2048;
+ constexpr uint32_t kRanuras = 3;
+-// Read-backs per work slot: a frame has two of 64x64 (32 KB); room for 16 of them.
+-constexpr uint32_t kBytesLecturaRanura = 256u << 10;
++// Read-backs per work slot: room for virtual texture feedback (up to 20480 texels) and environment cube faces.
++constexpr uint32_t kBytesLecturaRanura = 1024u << 10;
+ // The shadow map (nfsmw_nativo_sombra_minimo): its side, and the clean cycles watched before applying (~10 s of race).
+ constexpr uint32_t kLadoSombras = 1600;
+ constexpr uint64_t kSombraMinimoCiclos = 300;
+@@ -1123,6 +1123,12 @@ bool RenderDk::Rectangulo(const RegistrosCopia& reg, uint32_t pitch, int32_t& x0
+   y0 &= ~int32_t(7);
+   x1 = (x1 + 7) & ~int32_t(7);
+   y1 = (y1 + 7) & ~int32_t(7);
++  if (((reg.rb_surface_info >> 16) & 0x3) == 2) {
++    x0 *= 2;
++    y0 *= 2;
++    x1 *= 2;
++    y1 *= 2;
++  }
+   const int32_t pitch_alineado = int32_t(pitch & ~uint32_t(7));
+   x0 = std::min(x0, pitch_alineado);
+   x1 = std::min(x1, pitch_alineado);
+@@ -1141,7 +1147,8 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
+   const uint32_t comando = (control >> 20) & 0x3;
+   const bool copiar =
+       comando == uint32_t(xenos::CopyCommand::kRaw) || comando == uint32_t(xenos::CopyCommand::kConvert);
+-  const uint32_t pitch = reg.rb_surface_info & 0x3FFF;
++  const bool msaa4x = ((reg.rb_surface_info >> 16) & 0x3) == 2;
++  const uint32_t pitch = (reg.rb_surface_info & 0x3FFF) * (msaa4x ? 2u : 1u);
+   if (origen >= xenos::kMaxColorRenderTargets) {
+     // From depth (IsClearingColor: a depth source clears no color).
+     if (copiar) {
+diff --git a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+index ec45e9b..719c92c 100644
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -1248,7 +1248,10 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+   }
+ 
+   // --- Render targets and what can be skipped
+-  const uint32_t pitch = r[gr::XE_GPU_REG_RB_SURFACE_INFO] & 0x3FFF;
++  // On Xenos 4x MSAA samples sit 2x2 in EDRAM, aliasing a 1x surface at twice the pitch and rows.
++  const uint32_t surface_info = r[gr::XE_GPU_REG_RB_SURFACE_INFO];
++  const bool msaa4x = ((surface_info >> 16) & 0x3) == 2;
++  const uint32_t pitch = (surface_info & 0x3FFF) * (msaa4x ? 2u : 1u);
+   const uint32_t mascara_registro =
+       modo_edram == uint32_t(xenos::EdramMode::kColorDepth) ? r[gr::XE_GPU_REG_RB_COLOR_MASK] : 0;
+   static constexpr uint32_t kInfoColor[4] = {gr::XE_GPU_REG_RB_COLOR_INFO, gr::XE_GPU_REG_RB_COLOR1_INFO,
+@@ -1636,6 +1639,11 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+       return false;
+     }
+   }
++  const float escala_deseada = msaa4x ? 2.0f : 1.0f;
++  if (pase_escala_ != escala_deseada) {
++    pase_escala_ = escala_deseada;
++    encuadre_pase_serie_ = 0;
++  }
+   DkCmdBuf cmd = nucleo_.comandos();
+ 
+   // --- Framing (cached while generacion_encuadre and the pass do not change)

@@ -7,9 +7,6 @@ repository derived from it.
 
 | Project | Used for | License |
 |---|---|---|
-| [F.E.A.R. NX](https://github.com/infriker/fear-nx) by infriker | The Vulkan renderer in `wtno/src/native` (adapted, namespace renamed), the Switch CMake toolchain, the ReXGlue snapshot and overlays in `patches/native-vulkan`, the Mesa patches in `patches/mesa-switch` and the archive staging script | GPL-3.0 |
-| [Project8 SW](https://github.com/R-drg/project8-sw) by R-drg | The generic Xenos Vulkan renderer F.E.A.R. NX adapted, and the Horizon runtime patches in its SDK snapshot | GPL-3.0 |
-| [mesa-switch](https://github.com/danfromtico/mesa-switch) by danfromtico and NaGaa95, on [Mesa](https://mesa3d.org) | NVK, the Vulkan driver linked into the NRO | MIT |
 | [condemned-nx](https://github.com/ipungsx/condemnedCOx360-Port-Switch) by ipungsx | The project layout, the Switch glue in `wtno/src`, the build and codegen scripts in `wtno/tools`, and the SDK patch series `wtno/sdk-patches/0001` to `0024` | GPL-3.0 |
 | [ds2-nx](https://github.com/VasilkovND/ds2-nx) by VasilkovND | The base condemned-nx was built on: the deko3d graphics glue, the shader tools and the SDK patches | GPL-3.0 |
 | [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx) by nx-mod | The SDK submodule (`sdk/`): the Switch fork of ReXGlue, and its Halo 3 port's ring reader, which `deadspace2/src/ds2_gpu.cpp` started from | BSD-3-Clause (`sdk/LICENSE`) |
