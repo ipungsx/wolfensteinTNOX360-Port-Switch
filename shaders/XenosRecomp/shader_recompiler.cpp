@@ -266,7 +266,9 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
 
 void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicubic)
 {
-    if (instr.opcode != FetchOpcode::TextureFetch && instr.opcode != FetchOpcode::GetTextureWeights)
+    if (instr.opcode != FetchOpcode::TextureFetch && instr.opcode != FetchOpcode::GetTextureWeights &&
+        instr.opcode != FetchOpcode::GetTextureGradients && instr.opcode != FetchOpcode::SetTextureLod &&
+        instr.opcode != FetchOpcode::SetTextureGradientsHorz && instr.opcode != FetchOpcode::SetTextureGradientsVert)
         return;
 
     if (instr.isPredicated)
@@ -282,6 +284,49 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
             for (size_t i = 0; i < componentCount; i++)
                 out += SWIZZLES[((instr.srcSwizzle >> (i * 2))) & 0x3];
         };
+
+    if (instr.opcode == FetchOpcode::SetTextureLod)
+    {
+        indent();
+        out += "texLod = ";
+        printSrcRegister(1);
+        out += ";\n";
+        cerrarSiEscribePredicado(marcaPredicado);
+        return;
+    }
+    if (instr.opcode == FetchOpcode::SetTextureGradientsHorz)
+    {
+        indent();
+        out += "texGradH = ";
+        printSrcRegister(3);
+        out += ";\n";
+        cerrarSiEscribePredicado(marcaPredicado);
+        return;
+    }
+    if (instr.opcode == FetchOpcode::SetTextureGradientsVert)
+    {
+        indent();
+        out += "texGradV = ";
+        printSrcRegister(3);
+        out += ";\n";
+        cerrarSiEscribePredicado(marcaPredicado);
+        return;
+    }
+    if (instr.opcode == FetchOpcode::GetTextureGradients)
+    {
+        const char sx = SWIZZLES[instr.srcSwizzle & 0x3];
+        const char sy = SWIZZLES[(instr.srcSwizzle >> 2) & 0x3];
+        indent();
+        print("r{}.", instr.dstRegister);
+        printDstSwizzle(instr.dstSwizzle, false);
+        print(" = float4(ddx_coarse(r{0}.{1}), ddy_coarse(r{0}.{1}), ddx_coarse(r{0}.{2}), ddy_coarse(r{0}.{2})).",
+              instr.srcRegister, sx, sy);
+        printDstSwizzle(instr.dstSwizzle, true);
+        out += ";\n";
+        printDstSwizzle01(instr.dstRegister, instr.dstSwizzle);
+        cerrarSiEscribePredicado(marcaPredicado);
+        return;
+    }
 
     std::string constName;
     const char* constNamePtr = nullptr;
@@ -352,6 +397,10 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
 
     out += dimension;
 
+    bool usarGrad2D = false;
+    bool usarLod2D = false;
+    bool usarLodCero2D = false;
+
     // A vertex shader has no derivatives, so its 2D fetches sample mip 0 (tfetch2DVertice, written into the
     // shader at the end of recompile()).
     if (!isPixelShader && instr.opcode == FetchOpcode::TextureFetch && instr.dimension == TextureDimension::Texture2D)
@@ -364,6 +413,24 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
     {
         out += "Desnorm";
     }
+    else if (isPixelShader && instr.opcode == FetchOpcode::TextureFetch && instr.dimension == TextureDimension::Texture2D)
+    {
+        if (instr.useRegGradients)
+        {
+            out += "Grad";
+            usarGrad2D = true;
+        }
+        else if (instr.useRegLod)
+        {
+            out += "Lod";
+            usarLod2D = true;
+        }
+        else if (!instr.useCompLod)
+        {
+            out += "Lod";
+            usarLodCero2D = true;
+        }
+    }
 
 
     print("({0}_Texture{1}DescriptorIndex, {0}_SamplerDescriptorIndex, ", constNamePtr, dimension);
@@ -374,6 +441,12 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
     case TextureDimension::Texture2D:
         // The last argument is 1/size of the slot, so the texture does not have to be queried.
         print(", float2({}, {}), {}_InvTamano", instr.offsetX * 0.5f, instr.offsetY * 0.5f, constNamePtr);
+        if (usarGrad2D)
+            out += ", texGradH.xy, texGradV.xy";
+        else if (usarLod2D)
+            out += ", texLod";
+        else if (usarLodCero2D)
+            out += ", 0.0";
         break;
     case TextureDimension::TextureCube:
         out += ", cubeMapData";
@@ -1504,6 +1577,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     if (isPixelShader)
     {
         out += "\tCubeMapData cubeMapData = (CubeMapData)0;\n";
+        out += "\tfloat texLod = 0.0;\n";
+        out += "\tfloat3 texGradH = 0.0;\n";
+        out += "\tfloat3 texGradV = 0.0;\n";
     }
 
     const be<uint32_t>* code = reinterpret_cast<const be<uint32_t>*>(shaderData + shaderContainer->virtualSize + shader->physicalOffset);

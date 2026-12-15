@@ -147,6 +147,26 @@ float4 tfetch2DDesnorm(Texture2D<float4> texture, SamplerState samplerState, flo
     return texture.Sample(samplerState, (texCoord + offset) * inverso);
 }
 
+float4 tfetch2DLod(Texture2D<float4> texture, SamplerState samplerState, float2 texCoord, float2 offset, float2 invSize, float lod)
+{
+    float2 desplazamiento;
+    [branch] if (g_SpecConstants() & SPEC_CONSTANT_INV_TAMANO_TEX)
+        desplazamiento = offset * invSize;
+    else
+        desplazamiento = offset / getTexture2DDimensions(texture);
+    return texture.SampleLevel(samplerState, texCoord + desplazamiento, lod);
+}
+
+float4 tfetch2DGrad(Texture2D<float4> texture, SamplerState samplerState, float2 texCoord, float2 offset, float2 invSize, float2 gradH, float2 gradV)
+{
+    float2 desplazamiento;
+    [branch] if (g_SpecConstants() & SPEC_CONSTANT_INV_TAMANO_TEX)
+        desplazamiento = offset * invSize;
+    else
+        desplazamiento = offset / getTexture2DDimensions(texture);
+    return texture.SampleGrad(samplerState, texCoord + desplazamiento, gradH, gradV);
+}
+
 float2 getWeights2D(Texture2D<float4> texture, SamplerState samplerState, float2 texCoord, float2 offset)
 {
     return select(isnan(texCoord), 0.0, frac(texCoord * getTexture2DDimensions(texture) + offset - 0.5));
