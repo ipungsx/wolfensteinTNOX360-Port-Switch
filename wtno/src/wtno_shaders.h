@@ -73,4 +73,10 @@ class Biblioteca {
 // The one the game uses: loaded by the graphics system, fed by the create hooks.
 Biblioteca& Global();
 
+// On-demand shader container dump (triggered by ZL + ZR + Left D-pad on Switch).
+void RequestDump();
+bool ConsumeDumpRequest();
+uint32_t DumpCachedContainers();
+uint32_t CachedContainerCount();
+
 }  // namespace wtno::shaders

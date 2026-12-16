@@ -831,12 +831,21 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
           if (REXCVAR_GET(switch_volcado_pedido)) {
             REXCVAR_SET(switch_volcado_pedido, false);
             destinos_->PedirVolcado();
+            wtno::shaders::RequestDump();
             // And every draw of that frame in the log, whatever its size (FrameTraceSwap ends it at the next Swap).
             draw_tracing_ = true;
             draw_trace_n_ = 0;
             draw_trace_cap_ = 3000;
             REXLOG_INFO("[draws] full trace of the next frame (ZL + ZR + Left)");
           }
+          if (wtno::shaders::ConsumeDumpRequest()) {
+            const uint32_t written = wtno::shaders::DumpCachedContainers();
+            const uint32_t total = wtno::shaders::CachedContainerCount();
+            wtno::menu::MostrarAviso({"\x02" "SHADER DUMP", "",
+                                      std::to_string(written) + " NEW / " + std::to_string(total) + " TOTAL"},
+                                     3);
+          }
+          wtno::menu::ActualizarAviso();
           AutomaticCollection();
           if (REXCVAR_GET(switch_captura_pedida)) {
             REXCVAR_SET(switch_captura_pedida, false);

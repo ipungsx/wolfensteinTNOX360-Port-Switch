@@ -35,24 +35,60 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
-REXCVAR_DEFINE_BOOL(wtno_shader_dump, true, "WTNO",
+REXCVAR_DEFINE_BOOL(wtno_shader_dump, false, "WTNO",
                     "Write every shader container the game creates to shaders_dump/ next to the executable.");
 
 namespace {
 
+struct CachedContainer {
+  const char* stage;
+  uint32_t flags;
+  bool missing;
+  std::vector<uint8_t> data;
+};
+
 std::mutex g_mutex;
-std::unordered_set<uint64_t> g_seen;
+std::unordered_map<uint64_t, CachedContainer> g_cached;
+std::unordered_set<uint64_t> g_written_hashes;
 std::filesystem::path g_dir;
 std::atomic<uint32_t> g_written{0};
 std::atomic<uint32_t> g_rejected{0};
+std::atomic<bool> g_dump_requested{false};
 
-// `missing`: the library has no entry for it, or there is no library at all. Those are always written: without
-// wtno_shaders.dslib next to the NRO the first start dumps the game's whole set (it creates every shader at startup),
-// which is how a player makes the library from their own copy (INSTALL.md). The rest only with wtno_shader_dump.
-void Dump(uint8_t* base, uint32_t address, const char* stage, bool missing) {
-  if (!address || !(missing || REXCVAR_GET(wtno_shader_dump))) return;
+bool WriteContainerLocked(uint64_t hash, const CachedContainer& entry) {
+  if (!g_written_hashes.insert(hash).second) return false;
+  if (g_dir.empty()) {
+    g_dir = rex::filesystem::GetExecutableFolder() / "shaders_dump";
+    std::error_code ec;
+    std::filesystem::create_directories(g_dir, ec);
+  }
+  char name[64];
+  std::snprintf(name, sizeof(name), "%s_%016llx.bin", entry.stage, static_cast<unsigned long long>(hash));
+  const auto path = g_dir / name;
+  std::error_code ec;
+  if (std::filesystem::exists(path, ec)) return false;  // from an earlier run
+  if (FILE* f = std::fopen(path.string().c_str(), "wb")) {
+    std::fwrite(entry.data.data(), 1, entry.data.size(), f);
+    std::fclose(f);
+    const uint32_t n = g_written.fetch_add(1) + 1;
+    if (entry.missing && wtno::shaders::Global().cargada()) {
+      REXLOG_WARN("[shaders] {} not in the library: written to shaders_dump/{} ({} bytes)", entry.stage, name,
+                  entry.data.size());
+    } else if (n <= 4 || n % 100 == 0) {
+      REXLOG_INFO("[shaders] {} new containers written (last: {} {} bytes, flags {:08X})", n, name,
+                  entry.data.size(), entry.flags);
+    }
+    return true;
+  }
+  return false;
+}
+
+void RecordContainer(uint8_t* base, uint32_t address, const char* stage, bool missing) {
+  if (!address) return;
   const uint32_t flags = REX_LOAD_U32(address);
   const uint32_t virtual_size = REX_LOAD_U32(address + 4);
   const uint32_t physical_size = REX_LOAD_U32(address + 8);
@@ -68,26 +104,15 @@ void Dump(uint8_t* base, uint32_t address, const char* stage, bool missing) {
   const uint64_t hash = XXH3_64bits(data, size);
 
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_seen.insert(hash).second) return;
-  if (g_dir.empty()) {
-    g_dir = rex::filesystem::GetExecutableFolder() / "shaders_dump";
-    std::error_code ec;
-    std::filesystem::create_directories(g_dir, ec);
+  auto [it, inserted] = g_cached.try_emplace(hash);
+  if (inserted) {
+    it->second.stage = stage;
+    it->second.flags = flags;
+    it->second.missing = missing;
+    it->second.data.assign(data, data + size);
   }
-  char name[64];
-  std::snprintf(name, sizeof(name), "%s_%016llx.bin", stage, static_cast<unsigned long long>(hash));
-  const auto path = g_dir / name;
-  std::error_code ec;
-  if (std::filesystem::exists(path, ec)) return;  // from an earlier run
-  if (FILE* f = std::fopen(path.string().c_str(), "wb")) {
-    std::fwrite(data, 1, size_t(size), f);
-    std::fclose(f);
-    const uint32_t n = g_written.fetch_add(1) + 1;
-    if (missing && wtno::shaders::Global().cargada()) {
-      REXLOG_WARN("[shaders] {} not in the library: written to shaders_dump/{} ({} bytes)", stage, name, size);
-    } else if (n <= 4 || n % 100 == 0) {
-      REXLOG_INFO("[shaders] {} new containers written (last: {} {} bytes, flags {:08X})", n, name, size, flags);
-    }
+  if (REXCVAR_GET(wtno_shader_dump)) {
+    WriteContainerLocked(hash, it->second);
   }
 }
 
@@ -111,6 +136,31 @@ void Registrar(PPCContext& ctx, uint32_t container, const rex::x360::EntradaShad
 
 }  // namespace
 
+namespace wtno::shaders {
+
+void RequestDump() { g_dump_requested.store(true, std::memory_order_release); }
+
+bool ConsumeDumpRequest() { return g_dump_requested.exchange(false, std::memory_order_acq_rel); }
+
+uint32_t DumpCachedContainers() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  uint32_t newly_written = 0;
+  for (const auto& [hash, entry] : g_cached) {
+    if (WriteContainerLocked(hash, entry)) ++newly_written;
+  }
+  REXLOG_INFO("[shaders] on-demand dump: {} new containers written ({} cached) to shaders_dump/", newly_written,
+              g_cached.size());
+  rex::FlushLogging();
+  return newly_written;
+}
+
+uint32_t CachedContainerCount() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return uint32_t(g_cached.size());
+}
+
+}  // namespace wtno::shaders
+
 // D3DDevice_CreateVertexShader (XDK 2.0.21250, 2014): 0x82E7F2E8. Found by its shape: reads the container's flags,
 // virtualSize and physicalSize from r3, allocates an 872-byte header plus the virtual part (lis r4,0x2480), copies
 // the virtual part, then allocates the physical part (lis r4,0xB580) and copies the microcode into it. Called from
@@ -119,7 +169,7 @@ REX_EXTERN(__imp__sub_82E7F2E8);
 REX_EXTERN(sub_82E7F2E8) {
   const uint32_t container = ctx.r3.u32;
   const rex::x360::EntradaShader* entrada = Entrada(base, container);
-  Dump(base, container, "vs", !entrada);
+  RecordContainer(base, container, "vs", !entrada);
   __imp__sub_82E7F2E8(ctx, base);
   Registrar(ctx, container, entrada);
 }
@@ -130,7 +180,7 @@ REX_EXTERN(__imp__sub_82E7F100);
 REX_EXTERN(sub_82E7F100) {
   const uint32_t container = ctx.r3.u32;
   const rex::x360::EntradaShader* entrada = Entrada(base, container);
-  Dump(base, container, "ps", !entrada);
+  RecordContainer(base, container, "ps", !entrada);
   __imp__sub_82E7F100(ctx, base);
   Registrar(ctx, container, entrada);
 }

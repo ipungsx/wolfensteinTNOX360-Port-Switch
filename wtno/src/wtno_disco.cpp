@@ -1,6 +1,7 @@
 // wtno - disc folders, disc swaps and relaunches (see wtno_disco.h and sdk-patches/0025).
 
 #include "wtno_disco.h"
+#include "wtno_menu.h"
 
 #include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
@@ -11,8 +12,6 @@
 #include <rex/system/xam/user_profile.h>
 
 #include <array>
-#include <chrono>
-#include <thread>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -24,7 +23,6 @@
 
 #if defined(__SWITCH__)
 #include <switch.h>
-#include <rex/ui/superposicion.h>
 extern "C" u32 __nx_applet_exit_mode;
 extern "C" NX_NORETURN void __libnx_exit(int rc);
 #elif defined(__linux__)
@@ -195,20 +193,20 @@ void Instalar() {
       std::vector<uint8_t> datos(cab[2]);
       in.read(reinterpret_cast<char*>(datos.data()), datos.size());
       if (in || datos.empty()) {
-        auto xam = REX_KERNEL_STATE()->GetKernelModule<rex::kernel::xam::XamModule>("xam.xex");
-        auto& ld = xam->loader_data();
-        ld.launch_data_present = !datos.empty();
-        ld.launch_data = std::move(datos);
-        REXLOG_INFO("[disco] relaunched on disc {} with {} bytes of launch data", cab[1], ld.launch_data.size());
+        if (auto xam = REX_KERNEL_STATE()->GetKernelModule<rex::kernel::xam::XamModule>("xam.xex")) {
+          auto& ld = xam->loader_data();
+          ld.launch_data_present = !datos.empty();
+          ld.launch_data = std::move(datos);
+          REXLOG_INFO("[disco] relaunched on disc {} with {} bytes of launch data", cab[1], ld.launch_data.size());
+        } else {
+          REXLOG_ERROR("[disco] xam.xex not loaded; cannot restore {} bytes of launch data", datos.size());
+        }
 #if defined(__SWITCH__)
-        // Over the game's first frames: where it goes on (the overlay of the options menu, upper case only).
-        std::thread([disco = cab[1]] {
-          rex::ui::FijarSuperposicion({"\x02" "WOLFENSTEIN: THE NEW ORDER", "",
-                                       "DISC " + std::to_string(disco) + " - CONTINUING"});
-          std::this_thread::sleep_for(std::chrono::seconds(15));
-          rex::ui::FijarSuperposicion({});
-        }).detach();
+        wtno::menu::MostrarAviso({"\x02" "WOLFENSTEIN: THE NEW ORDER", "",
+                                  "DISC " + std::to_string(cab[1]) + " - CONTINUING"},
+                                 15);
 #endif
+        rex::FlushLogging();
       }
     } else {
       REXLOG_WARN("[disco] {} is not a relaunch record: ignored", fichero.string());

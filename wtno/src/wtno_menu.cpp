@@ -6,9 +6,12 @@
 // B closes. The GPU clock and the texture filtering are read when the game starts, so they apply at the next start.
 
 #include "wtno_menu.h"
+#include "wtno_shaders.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -45,6 +48,7 @@ namespace {
 
 #if defined(__SWITCH__)
 constexpr uint64_t kCombinacion = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Minus;
+constexpr uint64_t kCombinacionVolcado = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Left;
 constexpr uint64_t kArriba = HidNpadButton_Up | HidNpadButton_StickLUp;
 constexpr uint64_t kAbajo = HidNpadButton_Down | HidNpadButton_StickLDown;
 constexpr uint64_t kIzquierda = HidNpadButton_Left | HidNpadButton_StickLLeft;
@@ -52,8 +56,8 @@ constexpr uint64_t kDerecha = HidNpadButton_Right | HidNpadButton_StickLRight;
 constexpr uint64_t kAceptar = HidNpadButton_A;
 constexpr uint64_t kCerrar = HidNpadButton_B;
 #else
-constexpr uint64_t kCombinacion = 0, kArriba = 0, kAbajo = 0, kIzquierda = 0, kDerecha = 0, kAceptar = 0,
-                   kCerrar = 0;
+constexpr uint64_t kCombinacion = 0, kCombinacionVolcado = 0, kArriba = 0, kAbajo = 0, kIzquierda = 0, kDerecha = 0,
+                   kAceptar = 0, kCerrar = 0;
 #endif
 
 // One row: its values as shown and as saved, which one is current, and how to apply one.
@@ -143,6 +147,8 @@ struct Estado {
   size_t fila = 0;
   std::string aviso;
   std::array<uint64_t, 8> antes{};
+  std::atomic<bool> aviso_activo{false};
+  std::chrono::steady_clock::time_point aviso_fin{};
 };
 Estado& ElEstado() {
   static Estado e;
@@ -193,8 +199,15 @@ bool Filtro(size_t ranura, uint64_t botones) {
   const uint64_t nuevos = botones & ~e.antes[s];
   e.antes[s] = botones;
   if (!e.abierto) {
-    if ((botones & kCombinacion) != kCombinacion || !(nuevos & kCombinacion)) return false;
+    if (kCombinacionVolcado && (botones & kCombinacionVolcado) == kCombinacionVolcado &&
+        (nuevos & kCombinacionVolcado)) {
+      wtno::shaders::RequestDump();
+      REXLOG_INFO("[shaders] dump requested via ZL + ZR + Left");
+      return true;
+    }
+    if (!kCombinacion || (botones & kCombinacion) != kCombinacion || !(nuevos & kCombinacion)) return false;
     e.abierto = true;
+    e.aviso_activo.store(false, std::memory_order_release);
     e.aviso.clear();
     REXLOG_INFO("wtno: menu de opciones abierto");
     Pintar(e);
@@ -268,6 +281,25 @@ void CargarOpciones() {
 void Instalar() {
   rex::input::FijarFiltroMando(&Filtro);
   REXLOG_INFO("wtno: menu de opciones con ZL + ZR + Menos");
+}
+
+void MostrarAviso(std::vector<std::string> lineas, uint32_t segundos) {
+  Estado& e = ElEstado();
+  std::lock_guard<std::mutex> cerrojo(e.candado);
+  if (e.abierto) return;
+  e.aviso_fin = std::chrono::steady_clock::now() + std::chrono::seconds(segundos);
+  e.aviso_activo.store(true, std::memory_order_release);
+  rex::ui::FijarSuperposicion(std::move(lineas));
+}
+
+void ActualizarAviso() {
+  Estado& e = ElEstado();
+  if (!e.aviso_activo.load(std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> cerrojo(e.candado);
+  if (!e.aviso_activo.load(std::memory_order_relaxed)) return;
+  if (std::chrono::steady_clock::now() < e.aviso_fin) return;
+  e.aviso_activo.store(false, std::memory_order_release);
+  if (!e.abierto) rex::ui::FijarSuperposicion({});
 }
 
 rex::x360::RenderHooks& Hooks() {
