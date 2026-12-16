@@ -1,4 +1,4 @@
-# wtno-nx
+# wtno-nx (WIP)
 
 Buy me a coffee, and support my next project,
 Thanks
@@ -9,7 +9,7 @@ Thanks
 
 Wolfenstein: The New Order (Xbox 360) on the Nintendo Switch as a homebrew NRO, following the structure of
 [condemned-nx](https://github.com/ipungsx/condemnedCOx360-Port-Switch) and [ds2-nx](https://github.com/VasilkovND/ds2-nx).
-It's not an emulator: the game's PowerPC code is statically recompiled to C++ with
+It is not an emulator: the game's PowerPC code is statically recompiled to C++ with
 [ReXGlue](https://github.com/rexglue/rexglue-sdk) v0.10.0 and built for the Switch on
 [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx) with a deko3d renderer.
 
@@ -17,12 +17,12 @@ It's not an emulator: the game's PowerPC code is statically recompiled to C++ wi
 > You need your own copy of the game (the retail Xbox 360 discs, all four). This repository contains no game data and
 > no game code: the recompiled C++ is generated on your computer from your `default.xex`.
 
-**Status: 0.3.8, experimental.** The recompilation is clean (no unresolved branches). On a desktop build of the
-same code (Linux, software Vulkan) the game boots, plays its intro, reaches the main menu, starts a new game, swaps
-to Disc 2, and enters Chapter 1 gameplay on the bomber over the Baltic Sea. All 402 game shaders compile cleanly
-through the deko3d pipeline (`wtno_shaders.dslib` + 2541 DKSH variants in `shadercache_dksh.bin`), with fixes for
-cross-thread `Fiber::Destroy`, 4x MSAA fast clears, and megatexture readback ring sizing. Installation guide (in Indonesian):
-[INSTALL.md](INSTALL.md).
+**Status: Work in Progress (WIP) — 0.3.8, experimental.** The recompilation is clean (no unresolved branches).
+The game boots, plays its intro, reaches the main menu, starts a new game, swaps to Disc 2, and enters Chapter 1
+gameplay on the bomber over the Baltic Sea. All 402 game shaders compile cleanly through the deko3d pipeline
+(`wtno_shaders.dslib` + 2541 DKSH variants in `shadercache_dksh.bin`), with fixes for cross-thread `Fiber::Destroy`,
+4x MSAA fast clears, megatexture readback ring sizing, and RGB565 virtual-texture page-table precision.
+Installation guide: [INSTALL.md](INSTALL.md).
 
 
 ## The four discs

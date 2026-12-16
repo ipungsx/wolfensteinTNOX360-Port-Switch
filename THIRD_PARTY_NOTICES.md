@@ -39,12 +39,12 @@ that the NRO or the shader tools use:
 | [CLI11](https://github.com/CLIUtils/CLI11) | BSD-3-Clause |
 | AES-128 by LuoPeng (`sdk/thirdparty/aes_128`) | MIT |
 | [deko3d](https://github.com/devkitPro/deko3d) (devkitPro's package) | zlib |
-| [uam](https://github.com/devkitPro/uam), as vendored by [SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD) (`runtime/third_party/uam`, with the patches its `PATCHES.md` lists) | zlib for uam's own files, MIT for the Mesa parts |
+| [uam](https://github.com/devkitPro/uam), as vendored by [SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD) (`runtime/third_party/uam`, with the patches its `PATCHES.md` lists) | zlib / MIT |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | Apache-2.0 |
 | [libnx](https://github.com/switchbrew/libnx) and the devkitA64 runtime (newlib, libstdc++) | ISC; newlib and GCC runtime licenses |
 
 The shader library is built on the PC with [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler)
-and spirv-val from the Vulkan SDK; neither is part of this repository or of the NRO.
+and `spirv-val`; neither is part of this repository or of the NRO.
 
 ### FFmpeg and libmspack (LGPL)
 
@@ -56,5 +56,5 @@ either library is in this repository and the SDK (see [README.md](README.md)).
 
 ## Trademarks
 
-Dead Space and Dead Space 2 are trademarks of Electronic Arts Inc. Nintendo Switch is a trademark of Nintendo.
+Wolfenstein is a trademark of Bethesda Softworks / ZeniMax Media Inc. Nintendo Switch is a trademark of Nintendo.
 Xbox 360 is a trademark of Microsoft. This project is not affiliated with or endorsed by any of them.
