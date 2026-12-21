@@ -79,10 +79,9 @@ class WtnoApp : public rex::ReXApp {
 #if WTNO_DEKO3D
     // Virtual texture feedback and environment cube faces are read back from small RGBA8 resolves (up to 20480 texels).
     DefaultFlag("nfsmw_nativo_leer_resueltas_texels", "20480");
-    // Virtual texture physical page caches (up to 4096x4096 DXT5, 16 MB) are updated in place by the CPU:
-    // sampled first/last-byte hashing and a 6 MB/frame budget would miss or defer mid-texture tile updates.
-    DefaultFlag("nfsmw_nativo_huellas_muestreo", "0");
+    // Linear VT physical caches use exact per-band hashing in texturas.cpp; tiled static textures keep sampled hashing.
     DefaultFlag("nfsmw_nativo_huellas_kb_fotograma", "0");
+    DefaultFlag("nfsmw_dk_subida_mb", "48");
 #else
     DefaultFlag("gpu_plugin", "xenos");
     DefaultFlag("gpu_allow_invalid_fetch_constants", "true");

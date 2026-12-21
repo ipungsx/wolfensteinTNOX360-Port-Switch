@@ -175,11 +175,18 @@ static constexpr uint32_t kVsD3DNulo[24] = {
     0x00001003, 0x00001200, 0xC4000000, 0x00001004, 0x00001200, 0xC2000000, 0x00001005, 0x10061200,
     0x22000000, 0xC8000000, 0x00000000, 0xE2000000, 0xC800C000, 0x00000000, 0xE2000000, 0xC888C03E,
     0x00000000, 0xE2010100, 0xC8000000, 0x00000000, 0xE2000000, 0x00000000, 0x00000000, 0x00000000};
+// Direct3D's 15-word EDRAM resolve and 4x-MSAA clear VS: vfetch r0, c0.0; mov oPos, r0.
+static constexpr uint32_t kVsD3DResolve15[15] = {
+    0x10011002u, 0x00001200u, 0xC4000000u, 0x00000000u, 0x1003C200u, 0x22000000u, 0x00080000u, 0x00253B48u,
+    0x00000002u, 0xC80F803Eu, 0x00000000u, 0xE2000000u, 0x00000000u, 0x00000000u, 0x00000000u};
 static bool EsVsD3DRect(const std::vector<uint32_t>& m) {
   return m.size() == 27 && std::equal(m.begin(), m.end(), kVsD3DRect);
 }
 static bool EsVsD3DNulo(const std::vector<uint32_t>& m) {
   return m.size() == 24 && std::equal(m.begin(), m.end(), kVsD3DNulo);
+}
+static bool EsVsD3DResolve15(const std::vector<uint32_t>& m) {
+  return m.size() == 15 && std::equal(m.begin(), m.end(), kVsD3DResolve15);
 }
 
 namespace wtno::gpu {
@@ -1255,6 +1262,12 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
   // An IM_LOAD / IM_LOAD_IMMEDIATE of type 0 (VS) or 1 (PS), its microcode in microcode_ (host order).
   void ShaderLoaded(uint32_t type, uint32_t physical) {
+    if (type == 0 && (EsVsD3DNulo(microcode_) || EsVsD3DResolve15(microcode_))) {
+      vs_physical_ = physical;
+      vs_ = nullptr;
+      vs_microcode_ = microcode_;
+      return;
+    }
     const rex::x360::EntradaShader* entry = wtno::shaders::Global().Identificar(type == 0, physical, microcode_);
     if (type == 1) {
       ps_ = entry;
