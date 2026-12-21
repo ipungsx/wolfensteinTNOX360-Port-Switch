@@ -1731,18 +1731,6 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     if (z_written && !(c0_written && z_base == c0_base) &&
         std::find(aliased_depth, aliased_depth + n_aliased, z_base) == aliased_depth + n_aliased) {
       clear_depth_at(z_base, what);
-      // Depth written over c0's EDRAM (Dead Space 2's light buffer clear: depth-only mode, depth target on 2D0 where
-      // the light buffer is): on the console the same EDRAM bytes are the color target's, so the color is cleared by
-      // it (depth 0 and stencil 0 there: black). The renderer keeps depth and color in separate images, so the color
-      // image is cleared too; without it the lights were added on top of the normals left there by the G-buffer.
-      if (z_base == c0_base && (mask & 0xF)) {
-        rex::x360::RegistrosCopia c = base;
-        c.rb_copy_control = 0u | (1u << 8) | kNullCommand;
-        c.rb_color_clear = 0;
-        c.rb_color_clear_lo = 0;
-        emitir(c);
-        what += fmt::format(" c0={:03X} (by the depth over it)", c0_base);
-      }
     }
     if (por_rectangulos) {
       for (const auto& q : borrado_rects_) {
