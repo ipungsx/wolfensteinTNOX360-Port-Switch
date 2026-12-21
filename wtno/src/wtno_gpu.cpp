@@ -815,6 +815,17 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
             skip_resume_ = 0;
             SetNfsShortcuts(skip_mode_ != 1);
             REXLOG_INFO("[gpu] skip mode {}: {} (the next capture shows it)", skip_mode_, kSkipModeNames[skip_mode_]);
+            static constexpr const char* kSkipBanner[kSkipModes] = {
+                "0: NORMAL RENDERING",
+                "1: SAFE MODE (SHORTCUTS OFF)",
+                "2: SKIP DEFERRED LIGHTS",
+                "3: SKIP ADDITIVE EFFECTS",
+                "4: SKIP ALPHA BLENDED",
+                "5: SKIP QUAD LISTS",
+                "6: SKIP ALL BLENDED",
+                "7: SKIP ALPHA TESTED",
+            };
+            wtno::menu::MostrarAviso({"\x02" "GLITCH ISOLATOR", "", kSkipBanner[skip_mode_]}, 3);
             capture_after_skip_ = 3;  // a few frames later, when the change is on screen
           }
           if (capture_after_skip_ && --capture_after_skip_ == 0) {
@@ -828,8 +839,10 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
               REXLOG_INFO("[gpu] skip mode {} done, normal rendering again", skip_resume_);
             }
           }
+          bool full_glitch_dump = false;
           if (REXCVAR_GET(switch_volcado_pedido)) {
             REXCVAR_SET(switch_volcado_pedido, false);
+            full_glitch_dump = true;
             destinos_->PedirVolcado();
             wtno::shaders::RequestDump();
             // And every draw of that frame in the log, whatever its size (FrameTraceSwap ends it at the next Swap).
@@ -841,15 +854,20 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
           if (wtno::shaders::ConsumeDumpRequest()) {
             const uint32_t written = wtno::shaders::DumpCachedContainers();
             const uint32_t total = wtno::shaders::CachedContainerCount();
-            wtno::menu::MostrarAviso({"\x02" "SHADER DUMP", "",
-                                      std::to_string(written) + " NEW / " + std::to_string(total) + " TOTAL"},
-                                     3);
+            wtno::menu::MostrarAviso(
+                {"\x02" "GLITCH DUMP", "",
+                 std::to_string(written) + " NEW / " + std::to_string(total) + " SHADERS",
+                 full_glitch_dump ? "VOLCADO + CAPTURA + TRACE" : "SHADERS ONLY"},
+                3);
           }
           wtno::menu::ActualizarAviso();
           AutomaticCollection();
           if (REXCVAR_GET(switch_captura_pedida)) {
             REXCVAR_SET(switch_captura_pedida, false);
             SaveCapture();
+            if (!full_glitch_dump) {
+              wtno::menu::MostrarAviso({"\x02" "CAPTURA SAVED", "", "CAPTURAS/CAP_NNN.BMP"}, 2);
+            }
           }
         }
         break;

@@ -42,6 +42,9 @@ REXCVAR_DECLARE(int32_t, wtno_gpu_portatil_mhz);        // wtno_app.h
 REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);   // sdk/src/x360/deko/texturas.cpp
 REXCVAR_DECLARE(double, input_vibracion_fuerza);        // sdk/src/input/switch/switch_input_driver.cpp
 REXCVAR_DECLARE(bool, switch_contador_fps);              // sdk/src/input/switch/switch_input_driver.cpp
+REXCVAR_DECLARE(bool, switch_volcado_pedido);            // sdk/src/input/switch/switch_input_driver.cpp
+REXCVAR_DECLARE(bool, switch_captura_pedida);            // sdk/src/input/switch/switch_input_driver.cpp
+REXCVAR_DECLARE(bool, switch_omitir_pedido);             // sdk/src/input/switch/switch_input_driver.cpp
 
 namespace wtno::menu {
 namespace {
@@ -49,6 +52,8 @@ namespace {
 #if defined(__SWITCH__)
 constexpr uint64_t kCombinacion = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Minus;
 constexpr uint64_t kCombinacionVolcado = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Left;
+constexpr uint64_t kCombinacionCaptura = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Down;
+constexpr uint64_t kCombinacionOmitir = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Right;
 constexpr uint64_t kArriba = HidNpadButton_Up | HidNpadButton_StickLUp;
 constexpr uint64_t kAbajo = HidNpadButton_Down | HidNpadButton_StickLDown;
 constexpr uint64_t kIzquierda = HidNpadButton_Left | HidNpadButton_StickLLeft;
@@ -56,8 +61,8 @@ constexpr uint64_t kDerecha = HidNpadButton_Right | HidNpadButton_StickLRight;
 constexpr uint64_t kAceptar = HidNpadButton_A;
 constexpr uint64_t kCerrar = HidNpadButton_B;
 #else
-constexpr uint64_t kCombinacion = 0, kCombinacionVolcado = 0, kArriba = 0, kAbajo = 0, kIzquierda = 0, kDerecha = 0,
-                   kAceptar = 0, kCerrar = 0;
+constexpr uint64_t kCombinacion = 0, kCombinacionVolcado = 0, kCombinacionCaptura = 0, kCombinacionOmitir = 0,
+                   kArriba = 0, kAbajo = 0, kIzquierda = 0, kDerecha = 0, kAceptar = 0, kCerrar = 0;
 #endif
 
 // One row: its values as shown and as saved, which one is current, and how to apply one.
@@ -201,8 +206,22 @@ bool Filtro(size_t ranura, uint64_t botones) {
   if (!e.abierto) {
     if (kCombinacionVolcado && (botones & kCombinacionVolcado) == kCombinacionVolcado &&
         (nuevos & kCombinacionVolcado)) {
+      REXCVAR_SET(switch_volcado_pedido, true);
+      REXCVAR_SET(switch_captura_pedida, true);
       wtno::shaders::RequestDump();
-      REXLOG_INFO("[shaders] dump requested via ZL + ZR + Left");
+      REXLOG_INFO("[gpu] glitch dump requested via ZL + ZR + Left (shaders + volcado + captura + trace)");
+      return true;
+    }
+    if (kCombinacionCaptura && (botones & kCombinacionCaptura) == kCombinacionCaptura &&
+        (nuevos & kCombinacionCaptura)) {
+      REXCVAR_SET(switch_captura_pedida, true);
+      REXLOG_INFO("[gpu] captura requested via ZL + ZR + Down");
+      return true;
+    }
+    if (kCombinacionOmitir && (botones & kCombinacionOmitir) == kCombinacionOmitir &&
+        (nuevos & kCombinacionOmitir)) {
+      REXCVAR_SET(switch_omitir_pedido, true);
+      REXLOG_INFO("[gpu] skip/safe mode cycle requested via ZL + ZR + Right");
       return true;
     }
     if (!kCombinacion || (botones & kCombinacion) != kCombinacion || !(nuevos & kCombinacion)) return false;
