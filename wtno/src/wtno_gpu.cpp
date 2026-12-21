@@ -1316,13 +1316,19 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                             (Register(g::XE_GPU_REG_RB_MODECONTROL) & 0x7) == 4 &&
                             (Register(g::XE_GPU_REG_RB_DEPTHCONTROL) & 0xFFFF) == 0x8701 &&
                             LeerBorradoD3D(initiator >> 16);
-    bool rect_clear = !msaa && (initiator & 0x3F) == 8 && (initiator >> 16) == 3 &&
-                      Register(g::XE_GPU_REG_RB_COLOR_MASK) == 0xFFFF &&
-                      ((Register(g::XE_GPU_REG_RB_COLOR_INFO) >> 16) & 0xF) <= 1;
-    for (uint32_t j = 0; j < 4 && rect_clear; ++j) {
-      float v;
-      std::memcpy(&v, &registers_[0x4400 + j], 4);
-      rect_clear = v >= 0.0f && v <= 1.0f;
+    const bool rect_clear_target = !msaa && (initiator & 0x3F) == 8 &&
+                                   Register(g::XE_GPU_REG_RB_COLOR_MASK) == 0xFFFF &&
+                                   ((Register(g::XE_GPU_REG_RB_COLOR_INFO) >> 16) & 0xF) <= 1;
+    // Direct3D's clear vertices carry the clear rectangles (3 vertices each; 2+ rects when dynamic resolution makes
+    // the width/height unaligned) and the actual clear color. Validate from them instead of stale PS c0.
+    bool rect_clear = rect_clear_target && LeerBorradoD3D(initiator >> 16);
+    if (!rect_clear && rect_clear_target && (initiator >> 16) == 3) {
+      rect_clear = true;
+      for (uint32_t j = 0; j < 4 && rect_clear; ++j) {
+        float v;
+        std::memcpy(&v, &registers_[0x4400 + j], 4);
+        rect_clear = v >= 0.0f && v <= 1.0f;
+      }
     }
     // Condemned's Direct3D (XDK of 2005) clears through the surface itself, not a half-pitch alias, with the window
     // scissor of the tile: one rectangle (rect list, 3 vertices) with depthcontrol 8777 (depth and stencil: the start
@@ -1348,6 +1354,23 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       if (draw_tracing_) DrawTraceLine(true, "Direct3D clear, emulated");
       EmulateClear(msaa);
       return;
+    }
+    if (vs_d3d && vs_ && (initiator & 0x3F) == 8) {
+      const uint32_t mode = Register(g::XE_GPU_REG_RB_MODECONTROL) & 0x7;
+      const uint32_t c0 = Register(g::XE_GPU_REG_RB_COLOR_INFO);
+      const uint32_t z = Register(g::XE_GPU_REG_RB_DEPTH_INFO);
+      const uint32_t mask_v = Register(g::XE_GPU_REG_RB_COLOR_MASK);
+      const uint32_t cctl = Register(g::XE_GPU_REG_RB_COLORCONTROL);
+      const uint32_t dctl = Register(g::XE_GPU_REG_RB_DEPTHCONTROL);
+      const uint32_t pitch_v = Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF;
+      const uint64_t mkey = (UINT64_C(1) << 62) ^ (uint64_t(mode) << 56) ^ (uint64_t(msaa) << 52) ^
+                            (uint64_t(c0 & 0xFFFF) << 36) ^ (uint64_t(z & 0xFFF) << 24) ^ (uint64_t(mask_v) << 8) ^
+                            (initiator >> 16);
+      LogMissingRender(mkey,
+                       fmt::format("unhandled_d3d_rect prim={} n={} c0={:03X}/f{} z={:03X} mask={:04X} colorctl={:08X} "
+                                   "depthctl={:08X} mode={} pitch={} msaa={}",
+                                   initiator & 0x3F, initiator >> 16, c0 & 0xFFF, (c0 >> 16) & 0xF, z & 0xFFF, mask_v,
+                                   cctl, dctl, mode, pitch_v, msaa));
     }
     FlushDeferredClears(true);  // a clear waiting for this draw: inside its scissor box
     if (!vs_ && EsVsD3DNulo(vs_microcode_)) {
@@ -1379,11 +1402,22 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                       ps_ ? int(ps_->numero) : -1);
         }
       }
+      LogMissingRender(key ^ UINT64_C(0x5653000000000000),
+                       fmt::format("missing_vs hash={:016X} words={} prim={} n={} c0={:08X} pitch={} msaa={} ps={}",
+                                   key, vs_microcode_.size(), initiator & 0x3F, initiator >> 16,
+                                   Register(g::XE_GPU_REG_RB_COLOR_INFO),
+                                   Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, msaa,
+                                   ps_ ? int(ps_->numero) : -1));
       if (draw_tracing_) DrawTraceLine(false, "no VS");
       return;
     }
     if (!ps_ && !depth_only) {
       ++sin_ps_;
+      const uint64_t mkey = (UINT64_C(2) << 62) ^ (uint64_t(vs_->numero) << 16) ^ (initiator & 0x3F);
+      LogMissingRender(mkey,
+                       fmt::format("missing_ps vs={} prim={} n={} c0={:08X} pitch={} msaa={}", vs_->numero,
+                                   initiator & 0x3F, initiator >> 16, Register(g::XE_GPU_REG_RB_COLOR_INFO),
+                                   Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, msaa));
       return;
     }
     if (ps_ && int(ps_->numero) == REXCVAR_GET(wtno_sonda_ps)) SondaLuz();
@@ -1689,7 +1723,13 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     };
     std::string what;
     const uint32_t c0_base = base.rb_color_info[0] & 0xFFF;
-    const bool c0_written = !depth_only && !solo_estencil && (mask & 0xF);
+    const uint32_t z_base_init = depth_info & 0xFFF;
+    // Direct3D clears color targets at 4x rate by aliasing the color EDRAM base as a 4x MSAA depth buffer
+    // (mode 5, msaa 2, mask FFFF, colorctl 0, c0_base == z_base). Clear the color target too so stale contents
+    // (e.g. VT feedback in c1=546 before the emissive/bloom pass on c0=546) do not survive into post-processing.
+    const bool aliased_color_clear = depth_only && msaa == 2 && !solo_estencil && mask == 0xFFFF &&
+                                     c0_base == z_base_init && r[g::XE_GPU_REG_RB_COLORCONTROL] == 0 && con_vertices;
+    const bool c0_written = (!depth_only && !solo_estencil && (mask & 0xF)) || aliased_color_clear;
     uint32_t color = 0;
     if (con_vertices && !color_cero) {
       color = borrado_color_;
@@ -2291,6 +2331,22 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   uint64_t clears_logged_1x_ = 0;
   std::unordered_set<uint64_t> glow_logged_;
   std::unordered_set<uint64_t> unknown_vs_logged_;
+  std::unordered_set<uint64_t> missing_render_seen_;
+
+  // Automatically record unique missing shaders, rejected draws, or unhandled D3D rect clears to missing_render.log
+  // next to the NRO on the async SD writer thread (deduplicated and capped so gameplay FPS is unaffected).
+  void LogMissingRender(uint64_t key, std::string line) {
+    if (missing_render_seen_.size() >= 256 || !missing_render_seen_.insert(key).second) return;
+    REXLOG_WARN("[missing] {}", line);
+    const auto path = rex::filesystem::GetExecutableFolder() / "missing_render.log";
+    line.push_back('\n');
+    rex::x360::EncolarEscrituraSd([path, entry = std::move(line)]() {
+      if (FILE* f = std::fopen(path.string().c_str(), "ab")) {
+        std::fwrite(entry.data(), 1, entry.size(), f);
+        std::fclose(f);
+      }
+    });
+  }
   struct SinVs {
     uint64_t veces = 0;
     uint32_t palabras = 0, tipo = 0;

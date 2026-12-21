@@ -273,23 +273,30 @@ float4 tfetchTexcoord(uint swappedTexcoords, float4 value, uint semanticIndex)
 }
 
 // 3 bits per component: 0-3 = data component, 4 = 0, 5 = 1, 7 = unchanged.
+// Avoid dynamic vector indexing (value[source] / result[i]): DXC lowers value[source] to a dynamic
+// OpAccessChain on the vertex Input variable, which uam miscompiles on Tegra X1 (breaking 16-bit
+// swizzled world geometry such as format 26 swz 4C1).
+float remapComponent(float4 value, uint source, float fallback)
+{
+    if (source == 0u) return value.x;
+    if (source == 1u) return value.y;
+    if (source == 2u) return value.z;
+    if (source == 3u) return value.w;
+    if (source == 4u) return 0.0;
+    if (source == 5u) return 1.0;
+    return fallback;
+}
+
 float4 remapInput(float4 value, uint code)
 {
-    if (code == 0xFFF)
+    if (code == 0xFFFu)
         return value;
 
-    float4 result = value;
-    for (uint i = 0; i < 4; i++)
-    {
-        uint source = (code >> (i * 3)) & 7;
-        if (source < 4)
-            result[i] = value[source];
-        else if (source == 4)
-            result[i] = 0.0;
-        else if (source == 5)
-            result[i] = 1.0;
-    }
-    return result;
+    return float4(
+        remapComponent(value, code & 7u, value.x),
+        remapComponent(value, (code >> 3u) & 7u, value.y),
+        remapComponent(value, (code >> 6u) & 7u, value.z),
+        remapComponent(value, (code >> 9u) & 7u, value.w));
 }
 
 // Xenos alpha test with its comparison function. Positive if the pixel passes.
