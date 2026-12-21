@@ -204,7 +204,7 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
     for (auto& usageLocation : USAGE_LOCATIONS)
         if (usageLocation.usage == findResult->second.usage && usageLocation.usageIndex == findResult->second.usageIndex)
             sinUbicacion = false;
-    if (instr.srcRegister != 0 || instr.srcSwizzle != 0 || sinUbicacion)
+    if (instr.srcRegister != 0 || instr.srcSwizzle != 0 || instr.isIndexRounded || sinUbicacion)
     {
         usaLecturaManual = true;
         const uint32_t k = elementOrdinal.at(address);

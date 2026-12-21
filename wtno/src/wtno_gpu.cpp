@@ -1574,7 +1574,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   bool LeerBorradoD3D(uint32_t vertices) {
     borrado_rects_.clear();
     const uint32_t f0 = Register(0x4800), f1 = Register(0x4801);
-    if (!vertices || vertices % 3 || vertices > 3 * 64 || (f0 & 0x3) != 3 || ((f1 >> 2) & 0xFFFFFF) != vertices * 7) {
+    if (!vertices || vertices % 3 || vertices > 3 * 64 || (f0 & 0x3) != 3 || ((f1 >> 2) & 0xFFFFFF) < vertices * 7) {
       return false;
     }
     const uint8_t* v = memory_->TranslatePhysical(f0 & ~uint32_t(0x3));
@@ -1656,12 +1656,11 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     // that way, with the game's colors (401480A0 is orange-yellow); cleared whole, the screen went yellow.
     const bool es_8701 = REXCVAR_GET(wtno_borrado_rectangulo) && (r[g::XE_GPU_REG_RB_MODECONTROL] & 0x7) == 4 &&
                          (depth_control & 0xFFFF) == 0x8701;
-    // Its rectangles and color from its vertices (LeerBorradoD3D): a single-sampled one is done at once, each rectangle
-    // on its own; a multisampled one keeps waiting for its box (its vertices are in the alias's pixels), with their
-    // color. Its depth is left alone (Z off): cleared to the far plane, the ghosts in the box drew over the walls
-    // in front of them.
-    const bool con_vertices = es_8701 && LeerBorradoD3D(Register(g::XE_GPU_REG_VGT_DRAW_INITIATOR) >> 16);
-    const bool por_rectangulos = con_vertices && !msaa;
+    // Read the clear color (and rectangles) from Direct3D's clear vertices whenever present: its pixel shader outputs
+    // the vertex color, while PS c0 holds whatever the previous draw left there (e.g. postdistortionmap must clear to
+    // 0x80808080, not stale 0x03020101). Only 8701 clears restrict to their rectangles or defer to the next scissor.
+    const bool con_vertices = LeerBorradoD3D(Register(g::XE_GPU_REG_VGT_DRAW_INITIATOR) >> 16);
+    const bool por_rectangulos = es_8701 && con_vertices && !msaa;
     const bool diferir = es_8701 && !por_rectangulos;
     std::vector<rex::x360::RegistrosCopia> copias_rectangulos;
     auto emitir = [&](rex::x360::RegistrosCopia c) {
@@ -1691,10 +1690,8 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     std::string what;
     const uint32_t c0_base = base.rb_color_info[0] & 0xFFF;
     const bool c0_written = !depth_only && !solo_estencil && (mask & 0xF);
-    // The color: the multisampled ones were all seen clearing to 0. A single-sampled one takes what Direct3D's clear
-    // shader writes, the pixel shader's c0 (RGBA8 for the renderer's clear).
     uint32_t color = 0;
-    if (con_vertices) {
+    if (con_vertices && !color_cero) {
       color = borrado_color_;
     } else if (!msaa && !color_cero) {
       for (uint32_t j = 0; j < 4; ++j) {
@@ -1748,7 +1745,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         REXLOG_INFO("[gpu] Direct3D clear from its vertices: msaa {}, {} rectangle(s), color {:08X}, first "
                     "({},{})-({},{}){}",
                     msaa, borrado_rects_.size(), color, q[0], q[1], q[2], q[3],
-                    por_rectangulos ? ", done in them" : ", deferred to the next draw's box");
+                    por_rectangulos ? ", done in them" : (diferir ? ", deferred to the next draw's box" : ", whole surface"));
       }
     }
     ++clears_;

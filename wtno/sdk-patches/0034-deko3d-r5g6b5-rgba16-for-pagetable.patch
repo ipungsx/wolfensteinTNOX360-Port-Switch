@@ -1,0 +1,87 @@
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -141,8 +141,8 @@ bool RenderDk::FormatoDe(uint32_t formato, FormatoDk& f) {
+     case 10:  // k_8_8
+       f = {DkImageFormat_RG8_Unorm, 1, 2, 2, kSwizzleRGGG};
+       return true;
+-    case 4:  // k_5_6_5 (red in the low bits, matching DkImageFormat_RGB565_Unorm)
+-      f = {DkImageFormat_RGB565_Unorm, 1, 2, 2, kSwizzleRGBA};
++    case 4:  // k_5_6_5: expanded on CPU to exact RGBA16_Unorm on upload (exact 5/6-bit UNORM + Xenos R/B order)
++      f = {DkImageFormat_RGBA16_Unorm, 1, 2, 2, kSwizzleRGBA};
+       return true;
+     case 6:   // k_8_8_8_8
+     case 50:  // k_8_8_8_8_AS_16_16_16_16
+@@ -886,9 +886,10 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+       Avisar(32, "no se pudo crear una textura");
+       return VaciaDe(tipo_shader);
+     }
++    const uint32_t bytes_host = formato == 4 ? 8u : tf.bytes;
+     for (uint32_t n = 0; n < niveles; ++n) {
+       textura.bytes += uint64_t((std::max(ancho_host >> n, 1u) + tf.bloque - 1) / tf.bloque) *
+-                       ((std::max(alto_host >> n, 1u) + tf.bloque - 1) / tf.bloque) * tf.bytes * capas *
++                       ((std::max(alto_host >> n, 1u) + tf.bloque - 1) / tf.bloque) * bytes_host * capas *
+                        (fondo ? fondo : 1);
+     }
+     bytes_texturas_ += textura.bytes;
+@@ -1110,12 +1111,38 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+   }
+   // To the upload ring (it may move on to the next slot: the copies and the descriptors go with the slot they were
+   // recorded in, and this texture's draws come after).
+-  const deko::Subida subida = Reservar(uint32_t(bytes_datos), 256);
++  const bool expandir_565 = formato == 4;
++  const uint32_t bytes_host = expandir_565 ? 8u : tf.bytes;
++  const size_t bytes_subida = expandir_565 ? bytes_datos * 4 : bytes_datos;
++  const deko::Subida subida = Reservar(uint32_t(bytes_subida), 256);
+   if (!subida) {
+     Avisar(13, "textura mayor que el anillo de subida");
+     return textura.con_contenido ? ranura : VaciaDe(tipo_shader);
+   }
+-  std::memcpy(subida.cpu, temporal_.data(), bytes_datos);
++  if (expandir_565) {
++    static constexpr std::array<uint16_t, 32> kLut5 = []() {
++      std::array<uint16_t, 32> t{};
++      for (uint32_t i = 0; i < 32; ++i) t[i] = uint16_t((i * 65535u + 15u) / 31u);
++      return t;
++    }();
++    static constexpr std::array<uint16_t, 64> kLut6 = []() {
++      std::array<uint16_t, 64> t{};
++      for (uint32_t i = 0; i < 64; ++i) t[i] = uint16_t((i * 65535u + 31u) / 63u);
++      return t;
++    }();
++    const uint16_t* const src = reinterpret_cast<const uint16_t*>(temporal_.data());
++    uint16_t* const dst = reinterpret_cast<uint16_t*>(subida.cpu);
++    const size_t n_texels = bytes_datos / 2;
++    for (size_t i = 0; i < n_texels; ++i) {
++      const uint16_t p = src[i];
++      dst[i * 4 + 0] = kLut5[p & 0x1Fu];
++      dst[i * 4 + 1] = kLut6[(p >> 5) & 0x3Fu];
++      dst[i * 4 + 2] = kLut5[(p >> 11) & 0x1Fu];
++      dst[i * 4 + 3] = 65535u;
++    }
++  } else {
++    std::memcpy(subida.cpu, temporal_.data(), bytes_datos);
++  }
+   DkCmdBuf previos = nucleo_.ComandosPrevios();
+   for (uint32_t n = 0; n < img.niveles; ++n) {
+     const uint32_t bx_host = (std::max(img.ancho >> n, 1u) + tf.bloque - 1) / tf.bloque;
+@@ -1124,8 +1151,9 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+     dkImageViewDefaults(&vista, &img.imagen);
+     vista.mipLevelOffset = uint8_t(n);
+     // Layers (cube faces, 3D slices) by the rectangle's z; rows and layers in bytes of the upload.
+-    const uint32_t fila = bx_host * tf.bytes;
+-    const DkCopyBuf origen = {subida.gpu + desplazamiento_nivel[n], fila, fila * by_host};
++    const uint32_t fila = bx_host * bytes_host;
++    const size_t offset_nivel = expandir_565 ? desplazamiento_nivel[n] * 4 : desplazamiento_nivel[n];
++    const DkCopyBuf origen = {subida.gpu + offset_nivel, fila, fila * by_host};
+     const DkImageRect rect = {0, 0, 0, std::max(img.ancho >> n, 1u), std::max(img.alto >> n, 1u),
+                               volumen ? fondo : capas};
+     dkCmdBufCopyBufferToImage(previos, &origen, &vista, &rect, 0);
+@@ -1134,6 +1162,6 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+   textura.intervalo = 1;
+   textura.siguiente = fotograma_ + 1;
+   ++texturas_subidas_;
+-  bytes_subidos_ += bytes_datos;
++  bytes_subidos_ += bytes_subida;
+   return listo();
+ }

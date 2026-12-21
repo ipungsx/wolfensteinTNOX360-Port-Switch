@@ -1,0 +1,49 @@
+diff --git a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -585,20 +585,32 @@ bool RenderDk::CalcularEntrada(const PeticionDibujo& p, EntradaVerticesDk& entra
+   }
+   uint32_t ubicaciones_usadas = 0;
+   for (const ElementoVertice& elemento : vs.elementos) {
+-    const uint32_t registro = (vs.microcodigo[size_t(elemento.instruccion) * 3] >> 12) & 0x3F;
+-    const uint32_t original = vs.microcodigo[size_t(elemento.instruccion) * 3 + 1] & 0xFFF;
++    const size_t propia = size_t(elemento.instruccion) * 3;
++    const uint32_t registro = (vs.microcodigo[propia] >> 12) & 0x3F;
++    const uint32_t original = vs.microcodigo[propia + 1] & 0xFFF;
+     size_t q = SIZE_MAX;
+-    for (const ElementoVertice& otro : vs.elementos) {
+-      const size_t i = size_t(otro.instruccion) * 3;
+-      if (((parcheado[i] >> 12) & 0x3F) != registro || (parcheado[i] & 0x1F) != 0) {
+-        continue;
+-      }
+-      if (q == SIZE_MAX) {
+-        q = i;
+-      }
+-      if (MascaraEscrita(parcheado[i + 1] & 0xFFF) == MascaraEscrita(original)) {
+-        q = i;  // the one that writes the same components
+-        break;
++    // Prefer the instruction at the element's own slot: skinned vertex shaders reuse attribute destination registers
++    // (r1/r2/r5/r6/r8/r9) for bone matrix fetches later in the shader, and scanning from element 0 wrongly bound the
++    // attribute's stream/format/offset onto the bone fetch.
++    if ((parcheado[propia] & 0x1F) == 0 && ((parcheado[propia] >> 12) & 0x3F) == registro &&
++        (elemento.manual || MascaraEscrita(parcheado[propia + 1] & 0xFFF) == MascaraEscrita(original))) {
++      q = propia;
++    } else {
++      for (const ElementoVertice& otro : vs.elementos) {
++        if (otro.manual != elemento.manual) {
++          continue;
++        }
++        const size_t i = size_t(otro.instruccion) * 3;
++        if (((parcheado[i] >> 12) & 0x3F) != registro || (parcheado[i] & 0x1F) != 0) {
++          continue;
++        }
++        if (q == SIZE_MAX) {
++          q = i;
++        }
++        if (MascaraEscrita(parcheado[i + 1] & 0xFFF) == MascaraEscrita(original)) {
++          q = i;  // the one that writes the same components
++          break;
++        }
+       }
+     }
+     if (q == SIZE_MAX) {
