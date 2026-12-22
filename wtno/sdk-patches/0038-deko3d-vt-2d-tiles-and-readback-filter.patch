@@ -1,0 +1,251 @@
+diff --git a/include/rex/x360/deko/render.h b/include/rex/x360/deko/render.h
+index d103b75..79ab101 100644
+--- a/include/rex/x360/deko/render.h
++++ b/include/rex/x360/deko/render.h
+@@ -116,8 +116,9 @@ struct TexturaDk {
+   uint32_t aplazamientos = 0;
+   uint64_t bytes = 0;
+   std::array<uint64_t, 6> caras_version{};  // a cubemap of resolved faces: the version of each face it holds
+-  std::vector<uint64_t> huellas_bandas;     // per-band XXH3 hashes for partial uploads of linear 1-mip textures
++  std::vector<uint64_t> huellas_bandas;     // per-tile XXH3 hashes for partial uploads of linear 1-mip textures
+   uint32_t banda_filas = 0;
++  uint32_t banda_cols = 0;
+ };
+ 
+ // The vertex input of a vertex shader with the fetches D3D patched into it (the Vulkan backend's EntradaVertices,
+diff --git a/src/x360/deko/destinos.cpp b/src/x360/deko/destinos.cpp
+index 7f1d8d9..95aa684 100644
+--- a/src/x360/deko/destinos.cpp
++++ b/src/x360/deko/destinos.cpp
+@@ -50,6 +50,9 @@ REXCVAR_DEFINE_INT32(nfsmw_nativo_leer_resueltas_texels, 4096, "NFSMW",
+                      "Renderizador nativo: las texturas resueltas de hasta estos texels se copian "
+                      "tambien a la memoria del invitado, que el juego lee para su exposicion (0 = "
+                      "ninguna; 4096 = 64x64, las que usa la exposicion; 57600 = 320x180)");
++REXCVAR_DEFINE_INT32(nfsmw_nativo_leer_resueltas_min_texels, 0, "NFSMW",
++                     "Renderizador nativo: tamano minimo en texels para leer de vuelta una textura resuelta al "
++                     "invitado (0 = sin minimo; igual que leer_resueltas_texels para capturar solo un tamano exacto)");
+ REXCVAR_DEFINE_BOOL(nfsmw_nativo_saltar_borrados_repetidos, true, "NFSMW",
+                     "Renderizador nativo (20/09 noche): saltarse un borrado cuando el destino ya esta borrado "
+                     "con ese mismo valor y no se ha dibujado nada desde entonces. No cambia ni un pixel; "
+@@ -1262,7 +1265,10 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
+                            (pedido_ancho * 4 >= cabe_ancho * 5 || pedido_alto * 4 >= cabe_alto * 5);
+       // nfsmw_nativo_frontal_perezoso: the whole scene to the front buffer of the last Swap, not read back.
+       const int32_t maximo_lectura = REXCVAR_GET(nfsmw_nativo_leer_resueltas_texels);
+-      const bool se_lee = maximo_lectura > 0 && uint64_t(ancho) * alto <= uint64_t(maximo_lectura);
++      const int32_t minimo_lectura = REXCVAR_GET(nfsmw_nativo_leer_resueltas_min_texels);
++      const uint64_t texels_resuelta = uint64_t(ancho) * alto;
++      const bool se_lee = maximo_lectura > 0 && texels_resuelta <= uint64_t(maximo_lectura) &&
++                          texels_resuelta >= uint64_t(std::max(0, minimo_lectura));
+       const bool frontal_perezoso = REXCVAR_GET(nfsmw_nativo_frontal_perezoso);  // read each time: the game can switch it (ds2 safe mode)
+       const bool frontal = frontal_perezoso && !frontal_apagado_ && base_resuelta == ultimo_frontal_ && !encoger &&
+                            !se_lee && x0 == 0 && y0 == 0 && dx == 0 && dy == 0 && ancho == resuelta->imagen.ancho &&
+@@ -1918,10 +1924,12 @@ const ImagenDk* RenderDk::CompaneraSombraCoches(bool capaz, uint32_t ps) {
+ void RenderDk::LeerResuelta(const RegistrosCopia& reg, const ImagenDk& imagen, int32_t x0, int32_t y0, uint32_t dx,
+                             uint32_t dy, uint32_t ancho, uint32_t alto) {
+   const int32_t maximo = REXCVAR_GET(nfsmw_nativo_leer_resueltas_texels);
++  const int32_t minimo = REXCVAR_GET(nfsmw_nativo_leer_resueltas_min_texels);
++  const uint64_t texels = uint64_t(ancho) * alto;
+   // Any 4-byte texel: written back as whole words (GpuSwap), the R/B swap only for 8_8_8_8 (EscribirLecturas). Dead
+   // Space 2's exposure reads a 64x8 32_FLOAT resolve; without it the game computed its exposure from stale memory and
+   // dark scenes came out white.
+-  if (maximo <= 0 || uint64_t(ancho) * alto > uint64_t(maximo) ||
++  if (maximo <= 0 || texels > uint64_t(maximo) || texels < uint64_t(std::max(0, minimo)) ||
+       (imagen.formato != DkImageFormat_RGBA8_Unorm && imagen.formato != DkImageFormat_R32_Float &&
+        imagen.formato != DkImageFormat_RGB10A2_Unorm && imagen.formato != DkImageFormat_RG16_Float)) {
+     return;
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+index 1065386..645ccb1 100644
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -947,25 +947,32 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+                     presupuesto_huellas_ >> 10);
+       }
+       // Linear 1-mip 2D textures (e.g. id Tech 5 VT physical caches and page tables) are updated in place by the CPU.
+-      // Track 16-block-row bands with XXH3 and upload only dirty horizontal spans instead of re-uploading all 16 MB.
+-      constexpr uint32_t kBandaBloques = 16;
++      // Track 2D block tiles with XXH3 and upload only dirty horizontal tile runs instead of full-width bands.
+       const ImagenDk& img_bandas = textura.imagen;
++      const uint32_t tile_by = 32;
++      const uint32_t tile_bx = bloques_x >= 64 ? (tf.bloque > 1 ? 32u : 64u) : bloques_x;
+       const bool por_bandas = !mosaico && !cubo && img_bandas.niveles == 1 && leer_base && base_ox == 0 &&
+-                              base_oy == 0 && bloques_y >= kBandaBloques * 2;
++                              base_oy == 0 && bloques_y >= tile_by * 2;
+       if (por_bandas) {
+         const uint8_t* const crudo_base = memoria_->TranslatePhysical(uint32_t(dir_base));
+         const uint64_t fila_guest = uint64_t(std::max(pitch_bloques, bloques_x)) * tf.bytes;
+-        const size_t ancho_bytes = size_t(bloques_x) * tf.bytes;
+-        const uint32_t n_bandas = (bloques_y + kBandaBloques - 1) / kBandaBloques;
+-        auto hash_banda = [&](uint32_t b) -> uint64_t {
+-          const uint32_t y0 = b * kBandaBloques;
+-          const uint32_t y1 = std::min(y0 + kBandaBloques, bloques_y);
+-          if (fila_guest == ancho_bytes) {
+-            return XXH3_64bits(crudo_base + uint64_t(y0) * fila_guest, size_t(y1 - y0) * ancho_bytes);
++        const uint32_t n_cols = (bloques_x + tile_bx - 1) / tile_bx;
++        const uint32_t n_filas = (bloques_y + tile_by - 1) / tile_by;
++        const uint32_t n_tiles = n_cols * n_filas;
++        const uint32_t min_intervalo = extension >= (8u * 1024u * 1024u) ? 2u : 1u;
++        auto hash_tile = [&](uint32_t tx, uint32_t ty) -> uint64_t {
++          const uint32_t x0 = tx * tile_bx;
++          const uint32_t x1 = std::min(x0 + tile_bx, bloques_x);
++          const uint32_t y0 = ty * tile_by;
++          const uint32_t y1 = std::min(y0 + tile_by, bloques_y);
++          const size_t w_bytes = size_t(x1 - x0) * tf.bytes;
++          const size_t x_off = size_t(x0) * tf.bytes;
++          if (n_cols == 1 && fila_guest == w_bytes) {
++            return XXH3_64bits(crudo_base + uint64_t(y0) * fila_guest, size_t(y1 - y0) * w_bytes);
+           }
+           uint64_t h = 0x243F6A8885A308D3ull;
+           for (uint32_t y = y0; y < y1; ++y) {
+-            h = XXH3_64bits_withSeed(crudo_base + uint64_t(y) * fila_guest, ancho_bytes, h);
++            h = XXH3_64bits_withSeed(crudo_base + uint64_t(y) * fila_guest + x_off, w_bytes, h);
+           }
+           return h;
+         };
+@@ -975,45 +982,55 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+         }
+         bytes_huella_fotograma_ += extension;
+         bytes_huella_ += extension;
+-        if (textura.con_contenido && textura.banda_filas == kBandaBloques && textura.huellas_bandas.size() == n_bandas) {
+-          std::vector<uint64_t> nuevas(n_bandas);
+-          std::vector<uint8_t> sucias(n_bandas, 0);
++        if (textura.con_contenido && textura.banda_filas == tile_by && textura.banda_cols == tile_bx &&
++            textura.huellas_bandas.size() == n_tiles) {
++          std::vector<uint64_t> nuevas(n_tiles);
++          std::vector<uint8_t> sucias(n_tiles, 0);
+           bool alguna = false;
+-          for (uint32_t b = 0; b < n_bandas; ++b) {
+-            const uint64_t h = hash_banda(b);
+-            nuevas[b] = h;
+-            if (h != textura.huellas_bandas[b]) {
+-              sucias[b] = 1;
+-              alguna = true;
++          for (uint32_t ty = 0; ty < n_filas; ++ty) {
++            for (uint32_t tx = 0; tx < n_cols; ++tx) {
++              const uint32_t idx = ty * n_cols + tx;
++              const uint64_t h = hash_tile(tx, ty);
++              nuevas[idx] = h;
++              if (h != textura.huellas_bandas[idx]) {
++                sucias[idx] = 1;
++                alguna = true;
++              }
+             }
+           }
+           if (!alguna) {
+             return sin_cambios();
+           }
+           struct Tramo {
+-            uint32_t y0, y1;
++            uint32_t x0, x1, y0, y1;
+             size_t offset_subida;
+             size_t bytes_guest;
+             size_t bytes_host_tramo;
++            uint32_t fila_host;
+           };
+           const bool expandir_565 = formato == 4;
+           const uint32_t bytes_host = expandir_565 ? 8u : tf.bytes;
+           const uint32_t bloques_x_host = (img_bandas.ancho + tf.bloque - 1) / tf.bloque;
+           std::vector<Tramo> tramos;
+           size_t total_subida = 0;
+-          for (uint32_t b = 0; b < n_bandas;) {
+-            if (!sucias[b]) {
+-              ++b;
+-              continue;
++          for (uint32_t ty = 0; ty < n_filas; ++ty) {
++            const uint32_t y0 = ty * tile_by;
++            const uint32_t y1 = std::min(y0 + tile_by, bloques_y);
++            for (uint32_t tx = 0; tx < n_cols;) {
++              if (!sucias[ty * n_cols + tx]) {
++                ++tx;
++                continue;
++              }
++              const uint32_t tx0 = tx;
++              while (tx < n_cols && sucias[ty * n_cols + tx]) ++tx;
++              const uint32_t x0 = tx0 * tile_bx;
++              const uint32_t x1 = std::min(tx * tile_bx, bloques_x_host);
++              const uint32_t w_blq = x1 - x0;
++              const size_t bg = size_t(w_blq) * (y1 - y0) * tf.bytes;
++              const size_t bh = expandir_565 ? bg * 4 : bg;
++              tramos.push_back({x0, x1, y0, y1, total_subida, bg, bh, w_blq * bytes_host});
++              total_subida = (total_subida + bh + 255) & ~size_t(255);
+             }
+-            const uint32_t b0 = b;
+-            while (b < n_bandas && sucias[b]) ++b;
+-            const uint32_t y0 = b0 * kBandaBloques;
+-            const uint32_t y1 = std::min(b * kBandaBloques, bloques_y);
+-            const size_t bg = size_t(bloques_x_host) * (y1 - y0) * tf.bytes;
+-            const size_t bh = expandir_565 ? bg * 4 : bg;
+-            tramos.push_back({y0, y1, total_subida, bg, bh});
+-            total_subida = (total_subida + bh + 255) & ~size_t(255);
+           }
+           const deko::Subida subida = Reservar(uint32_t(total_subida), 256);
+           if (!subida) {
+@@ -1034,16 +1051,20 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+           DkCmdBuf previos = nucleo_.ComandosPrevios();
+           DkImageView vista;
+           dkImageViewDefaults(&vista, &img_bandas.imagen);
+-          const uint32_t fila_host = bloques_x_host * bytes_host;
+           for (const Tramo& t : tramos) {
+-            if (bloques_x < bloques_x_host) {
++            const uint32_t w_blq = t.x1 - t.x0;
++            const uint32_t w_blq_guest = t.x0 < bloques_x ? std::min(w_blq, bloques_x - t.x0) : 0u;
++            if (w_blq_guest < w_blq) {
+               temporal_.assign(t.bytes_guest, 0);
+             } else {
+               temporal_.resize(t.bytes_guest);
+             }
++            const size_t fila_tramo_guest = size_t(w_blq) * tf.bytes;
++            const size_t copia_bytes = size_t(w_blq_guest) * tf.bytes;
++            const size_t x_off = size_t(t.x0) * tf.bytes;
+             for (uint32_t y = t.y0; y < t.y1; ++y) {
+-              std::memcpy(temporal_.data() + size_t(y - t.y0) * bloques_x_host * tf.bytes,
+-                          crudo_base + uint64_t(y) * fila_guest, ancho_bytes);
++              std::memcpy(temporal_.data() + size_t(y - t.y0) * fila_tramo_guest,
++                          crudo_base + uint64_t(y) * fila_guest + x_off, copia_bytes);
+             }
+             if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
+               CambiarOrdenBytes(temporal_.data(), t.bytes_guest, tf.unidad_orden, orden);
+@@ -1062,27 +1083,33 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+             } else {
+               std::memcpy(subida.cpu + t.offset_subida, temporal_.data(), t.bytes_guest);
+             }
+-            const DkCopyBuf origen = {subida.gpu + t.offset_subida, fila_host, uint32_t(t.bytes_host_tramo)};
++            const DkCopyBuf origen = {subida.gpu + t.offset_subida, t.fila_host, uint32_t(t.bytes_host_tramo)};
++            const uint32_t x_tex = t.x0 * tf.bloque;
+             const uint32_t y_tex = t.y0 * tf.bloque;
++            const uint32_t w_tex = std::min((t.x1 - t.x0) * tf.bloque, img_bandas.ancho - x_tex);
+             const uint32_t h_tex = std::min((t.y1 - t.y0) * tf.bloque, img_bandas.alto - y_tex);
+-            const DkImageRect rect = {0, y_tex, 0, img_bandas.ancho, h_tex, 1};
++            const DkImageRect rect = {x_tex, y_tex, 0, w_tex, h_tex, 1};
+             dkCmdBufCopyBufferToImage(previos, &origen, &vista, &rect, 0);
+           }
+           textura.huellas_bandas = std::move(nuevas);
+-          textura.intervalo = 1;
+-          textura.siguiente = fotograma_ + 1;
++          textura.intervalo = min_intervalo;
++          textura.siguiente = fotograma_ + min_intervalo;
+           ++texturas_subidas_;
+           bytes_subidos_ += total_subida;
+           return listo();
+         }
+-        textura.banda_filas = kBandaBloques;
+-        textura.huellas_bandas.resize(n_bandas);
+-        for (uint32_t b = 0; b < n_bandas; ++b) {
+-          textura.huellas_bandas[b] = hash_banda(b);
++        textura.banda_filas = tile_by;
++        textura.banda_cols = tile_bx;
++        textura.huellas_bandas.resize(n_tiles);
++        for (uint32_t ty = 0; ty < n_filas; ++ty) {
++          for (uint32_t tx = 0; tx < n_cols; ++tx) {
++            textura.huellas_bandas[ty * n_cols + tx] = hash_tile(tx, ty);
++          }
++        }
++        if (min_intervalo > 1) {
++          textura.intervalo = min_intervalo;
++          textura.siguiente = fotograma_ + 1 + ((clave >> 4) & 1);
+         }
+-      } else {
+-      const bool con_muestra = mosaico && muestreo_huellas_ > 0 && textura.con_contenido && textura.intervalo >= 4 &&
+-      }
+       } else {
+       // The sampled recheck (the Vulkan path's C3, nfsmw_nativo_huellas_muestreo): a stable texture (interval 8 or
+       // more) whose sample matches is taken as unchanged; 1 in N of its rechecks is still whole, and the first

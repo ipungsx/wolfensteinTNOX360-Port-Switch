@@ -77,9 +77,10 @@ class WtnoApp : public rex::ReXApp {
     DefaultFlag("input_vibracion", "true");
     DefaultFlag("input_vibracion_fuerza", "0.5");
 #if WTNO_DEKO3D
-    // Virtual texture feedback and environment cube faces are read back from small RGBA8 resolves (up to 20480 texels).
+    // Only the 160x128 (20480 texels) VT feedback resolve is read back by the CPU; smaller bloom/cube resolves stay on GPU.
+    DefaultFlag("nfsmw_nativo_leer_resueltas_min_texels", "20480");
     DefaultFlag("nfsmw_nativo_leer_resueltas_texels", "20480");
-    // Linear VT physical caches use exact per-band hashing in texturas.cpp; tiled static textures keep sampled hashing.
+    // Linear VT physical caches use 2D dirty-tile hashing in texturas.cpp; tiled static textures keep sampled hashing.
     DefaultFlag("nfsmw_nativo_huellas_kb_fotograma", "0");
     DefaultFlag("nfsmw_dk_subida_mb", "48");
 #else
