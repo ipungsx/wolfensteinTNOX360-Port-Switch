@@ -1,0 +1,20 @@
+diff --git a/src/core/guest_memory_switch.cpp b/src/core/guest_memory_switch.cpp
+--- a/src/core/guest_memory_switch.cpp
++++ b/src/core/guest_memory_switch.cpp
+@@ -492,9 +492,14 @@
+      */
+     constexpr size_t kFisicaIni = 0x100000000ull;
+     constexpr size_t kFisicaFin = 0x120000000ull;
++    constexpr size_t kVirtLowIni = 0x00200000ull;
++    constexpr size_t kVirtHeapIni = 0x40000000ull;
++    constexpr size_t kVirtHeapFin = 0x7F000000ull;
+     const bool fisica = offset >= kFisicaIni && offset < kFisicaFin;
+-    const size_t granule = fisica ? 0x400000 : 0x10000;
+-    const size_t limit = fisica ? kFisicaFin : SIZE_MAX;
++    const bool virt_heap = offset >= kVirtHeapIni && offset < kVirtHeapFin;
++    const bool virt_low = offset >= kVirtLowIni && offset < kVirtHeapIni;
++    const size_t granule = fisica ? 0x400000 : ((virt_heap || virt_low) ? kBlockSize : 0x10000);
++    const size_t limit = fisica ? kFisicaFin : (virt_heap ? kVirtHeapFin : (virt_low ? kVirtHeapIni : SIZE_MAX));
+     const size_t begin = AlignDown(offset, granule);
+     const size_t end   = std::min(AlignUp(offset + length, granule), limit);
+ 
