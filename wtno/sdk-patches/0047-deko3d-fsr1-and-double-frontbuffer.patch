@@ -1,0 +1,344 @@
+diff --git a/include/rex/x360/render_hooks.h b/include/rex/x360/render_hooks.h
+--- a/include/rex/x360/render_hooks.h
++++ b/include/rex/x360/render_hooks.h
+@@ -47,6 +47,8 @@
+ 
+   // Image settings read in the output pass.
+   virtual bool Fxaa() { return false; }
++  virtual bool Fsr() { return false; }
++  virtual float FsrNitidez() { return 0.5f; }
+   virtual PostProcess Posproceso() { return {}; }
+   virtual uint64_t VersionPosproceso() { return 0; }  // changes when Posproceso() would differ
+ 
+diff --git a/include/rex/x360/deko/render.h b/include/rex/x360/deko/render.h
+--- a/include/rex/x360/deko/render.h
++++ b/include/rex/x360/deko/render.h
+@@ -359,8 +359,10 @@
+     uint32_t ancho = 0, alto = 0;
+   } frontal_;
+   uint32_t ultimo_frontal_ = 0;       // the front buffer of the last Swap
++  uint32_t penultimo_frontal_ = 0;    // the previous front buffer (double-buffered swaps)
+   uint32_t frontal_obsoleta_ = 0;     // painted from its target: the texture itself was not written
+   bool frontal_apagado_ = false;      // a late read showed up: copies from then on
++  uint64_t vt_tabla_cambio_fotograma_ = 0;  // last frame a multi-mip linear VT page table changed
+   uint64_t frontales_ahorrados_ = 0, frontales_copiados_ = 0, bandas_completadas_ = 0;
+   void MaterializarFrontal();
+   // Before a target's content changes (a pass binds it, a clear, a band): the pending front copy from it is made.
+@@ -805,8 +807,8 @@
+   // Output: the guest output pass and the game's gamma ramp
+   DkShader vs_salida_{};
+   bool vs_salida_valido_ = false;
+-  std::array<std::unique_ptr<DkShader>, 8> rampas_{};  // by variant: exact, grading, FXAA
+-  std::array<bool, 8> rampas_intentadas_{};
++  std::array<std::unique_ptr<DkShader>, 16> rampas_{};  // by variant: exact, grading, FXAA, FSR 1.0
++  std::array<bool, 16> rampas_intentadas_{};
+   std::array<std::array<uint16_t, 3>, 256> rampa_juego_{};
+   std::array<float, 256 * 4 + 8> rampa_valores_{};
+   ImagenDk rampa_tabla_;     // the ramp as a 256x1 RGBA32F texture (kFsRampa)
+@@ -815,6 +817,7 @@
+   bool graduacion_ = false;
+   bool rampa_gamma_ = true;
+   bool fxaa_anotado_ = false;
++  bool fsr_anotado_ = false;
+   uint64_t serie_salida_ = UINT64_MAX;  // the guest output image's version, for its descriptor
+   uint32_t ranura_salida_ = 3;            // image descriptor 3: the output pass's source
+ 
+diff --git a/src/x360/deko/destinos.cpp b/src/x360/deko/destinos.cpp
+--- a/src/x360/deko/destinos.cpp
++++ b/src/x360/deko/destinos.cpp
+@@ -202,10 +202,10 @@
+ layout(binding = 0) uniform sampler2D origen;
+ layout(binding = 1) uniform sampler2D tabla;
+ layout(std140, binding = 0) uniform Rampa {
+-  vec4 mezcla;   // saturacion, vibracion, 1 / gamma (GRADUACION)
+-  vec4 efectos;  // vineta, lineas (GRADUACION)
+-  ivec4 desplazamiento;
+-  vec4 inverso;
++  vec4 mezcla;           // saturacion, vibracion, 1 / gamma (GRADUACION), fsr_nitidez (FSR)
++  vec4 efectos;          // vineta, lineas (GRADUACION), 1 / ancho_salida, 1 / alto_salida
++  ivec4 desplazamiento;  // x0, y0, ancho_origen - 1, alto_origen - 1
++  vec4 inverso;          // 1 / ancho_origen, 1 / alto_origen, ancho_origen, alto_origen
+ } rampa;
+ layout(location = 0) out vec4 color;
+ 
+@@ -213,6 +213,7 @@
+ 
+ float Luma(vec2 uv) { return dot(textureLod(origen, uv, 0.0).rgb, kPesosLuma); }
+ 
++#if FXAA
+ vec3 Fxaa(vec2 uv) {
+   vec2 paso = rampa.inverso.xy;
+   vec3 rgb_centro = textureLod(origen, uv, 0.0).rgb;
+@@ -237,12 +238,151 @@
+   float luma_b = dot(rgb_b, kPesosLuma);
+   return (luma_b < luma_min || luma_b > luma_max) ? rgb_a : rgb_b;
+ }
++#endif
++
++#if FSR
++vec3 FetchClamp(ivec2 p, ivec2 lim) {
++  return texelFetch(origen, clamp(p, ivec2(0), lim), 0).rgb;
++}
++
++float FsrLuma(vec3 c) { return 0.5 * c.g + 0.25 * (c.r + c.b); }
++
++vec3 FsrRcasCore(vec3 e, vec3 b, vec3 d, vec3 f, vec3 h, float nitidez) {
++  vec3 mn4 = min(min(b, d), min(f, h));
++  vec3 mx4 = max(max(b, d), max(f, h));
++  vec3 hitMin = min(mn4, e) / (4.0 * mx4 + 1e-5);
++  vec3 hitMax = (1.0 - max(mx4, e)) / (4.0 * mn4 - 4.0 - 1e-5);
++  vec3 lobeRGB = max(-hitMin, hitMax);
++  float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * nitidez;
++  float bL = FsrLuma(b), dL = FsrLuma(d), eL = FsrLuma(e), fL = FsrLuma(f), hL = FsrLuma(h);
++  float nz = 0.25 * (bL + dL + fL + hL) - eL;
++  float rango = max(max(max(bL, dL), max(fL, hL)), eL) - min(min(min(bL, dL), min(fL, hL)), eL);
++  nz = clamp(abs(nz) / max(rango, 1e-4), 0.0, 1.0);
++  lobe *= (1.0 - 0.5 * nz);
++  return clamp((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 0.0, 1.0);
++}
++
++#if !EXACTA
++void FsrEasuSet(inout vec2 dir, inout float len, vec2 pp, bool biS, bool biT, bool biU, bool biV,
++                float lA, float lB, float lC, float lD, float lE) {
++  float w = 0.0;
++  if (biS) w = (1.0 - pp.x) * (1.0 - pp.y);
++  if (biT) w = pp.x * (1.0 - pp.y);
++  if (biU) w = (1.0 - pp.x) * pp.y;
++  if (biV) w = pp.x * pp.y;
++  float dc = lD - lC;
++  float cb = lC - lB;
++  float lenX = max(abs(dc), abs(cb));
++  lenX = (lenX > 1e-5) ? (1.0 / lenX) : 0.0;
++  float dirX = lD - lB;
++  dir.x += dirX * w;
++  lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
++  lenX *= lenX;
++  len += lenX * w;
++  float ec = lE - lC;
++  float ca = lC - lA;
++  float lenY = max(abs(ec), abs(ca));
++  lenY = (lenY > 1e-5) ? (1.0 / lenY) : 0.0;
++  float dirY = lE - lA;
++  dir.y += dirY * w;
++  lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
++  lenY *= lenY;
++  len += lenY * w;
++}
++
++void FsrEasuTap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len, float lob, float clp, vec3 c) {
++  vec2 v;
++  v.x = (off.x * dir.x) + (off.y * dir.y);
++  v.y = (off.x * (-dir.y)) + (off.y * dir.x);
++  v *= len;
++  float d2 = min(dot(v, v), clp);
++  float wB = 0.4 * d2 - 1.0;
++  float wA = lob * d2 - 1.0;
++  wB *= wB;
++  wA *= wA;
++  wB = 1.5625 * wB - 0.5625;
++  float w = wB * wA;
++  aC += c * w;
++  aW += w;
++}
++
++vec3 FsrEasuRcas(ivec2 pixel, ivec2 lim, float nitidez) {
++  vec2 pp = (vec2(pixel) + 0.5) * (rampa.inverso.zw * rampa.efectos.zw) - 0.5;
++  vec2 fp = floor(pp);
++  pp -= fp;
++  ivec2 p0 = ivec2(fp);
++  vec3 b = FetchClamp(p0 + ivec2( 0, -1), lim);
++  vec3 c = FetchClamp(p0 + ivec2( 1, -1), lim);
++  vec3 e = FetchClamp(p0 + ivec2(-1,  0), lim);
++  vec3 f = FetchClamp(p0 + ivec2( 0,  0), lim);
++  vec3 g = FetchClamp(p0 + ivec2( 1,  0), lim);
++  vec3 h = FetchClamp(p0 + ivec2( 2,  0), lim);
++  vec3 i = FetchClamp(p0 + ivec2(-1,  1), lim);
++  vec3 j = FetchClamp(p0 + ivec2( 0,  1), lim);
++  vec3 k = FetchClamp(p0 + ivec2( 1,  1), lim);
++  vec3 l = FetchClamp(p0 + ivec2( 2,  1), lim);
++  vec3 n = FetchClamp(p0 + ivec2( 0,  2), lim);
++  vec3 o = FetchClamp(p0 + ivec2( 1,  2), lim);
++  float bL = FsrLuma(b), cL = FsrLuma(c), eL = FsrLuma(e), fL = FsrLuma(f);
++  float gL = FsrLuma(g), hL = FsrLuma(h), iL = FsrLuma(i), jL = FsrLuma(j);
++  float kL = FsrLuma(k), lL = FsrLuma(l), nL = FsrLuma(n), oL = FsrLuma(o);
++  vec2 dir = vec2(0.0);
++  float len = 0.0;
++  FsrEasuSet(dir, len, pp, true, false, false, false, bL, eL, fL, gL, jL);
++  FsrEasuSet(dir, len, pp, false, true, false, false, cL, fL, gL, hL, kL);
++  FsrEasuSet(dir, len, pp, false, false, true, false, fL, iL, jL, kL, nL);
++  FsrEasuSet(dir, len, pp, false, false, false, true, gL, jL, kL, lL, oL);
++  float dirR = dot(dir, dir);
++  if (dirR < (1.0 / 32768.0)) {
++    dir = vec2(1.0, 0.0);
++  } else {
++    dir *= inversesqrt(dirR);
++  }
++  len = len * 0.5;
++  len *= len;
++  float stretch = dot(dir, dir) / max(abs(dir.x), abs(dir.y));
++  vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
++  float lob = 0.5 + ((0.25 - 0.04) - 0.5) * len;
++  float clp = 1.0 / lob;
++  vec3 min4 = min(min(f, g), min(j, k));
++  vec3 max4 = max(max(f, g), max(j, k));
++  vec3 aC = vec3(0.0);
++  float aW = 0.0;
++  FsrEasuTap(aC, aW, vec2( 0.0, -1.0) - pp, dir, len2, lob, clp, b);
++  FsrEasuTap(aC, aW, vec2( 1.0, -1.0) - pp, dir, len2, lob, clp, c);
++  FsrEasuTap(aC, aW, vec2(-1.0,  0.0) - pp, dir, len2, lob, clp, e);
++  FsrEasuTap(aC, aW, vec2( 0.0,  0.0) - pp, dir, len2, lob, clp, f);
++  FsrEasuTap(aC, aW, vec2( 1.0,  0.0) - pp, dir, len2, lob, clp, g);
++  FsrEasuTap(aC, aW, vec2( 2.0,  0.0) - pp, dir, len2, lob, clp, h);
++  FsrEasuTap(aC, aW, vec2(-1.0,  1.0) - pp, dir, len2, lob, clp, i);
++  FsrEasuTap(aC, aW, vec2( 0.0,  1.0) - pp, dir, len2, lob, clp, j);
++  FsrEasuTap(aC, aW, vec2( 1.0,  1.0) - pp, dir, len2, lob, clp, k);
++  FsrEasuTap(aC, aW, vec2( 2.0,  1.0) - pp, dir, len2, lob, clp, l);
++  FsrEasuTap(aC, aW, vec2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);
++  FsrEasuTap(aC, aW, vec2( 1.0,  2.0) - pp, dir, len2, lob, clp, o);
++  vec3 upscaled = clamp(aC / max(aW, 1e-5), min4, max4);
++  return (nitidez > 0.001) ? FsrRcasCore(upscaled, mix(b, c, pp.x), mix(e, i, pp.y), mix(h, l, pp.y), mix(n, o, pp.x), nitidez) : upscaled;
++}
++#endif
++#endif
+ 
+ void main() {
+   ivec2 pixel = ivec2(gl_FragCoord.xy) - rampa.desplazamiento.xy;
++  ivec2 lim = rampa.desplazamiento.zw;
+   vec3 texel;
+ #if FXAA
+   texel = Fxaa((vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy);
++#elif FSR
++#if EXACTA
++  vec3 c0 = FetchClamp(pixel, lim);
++  vec3 cN = FetchClamp(pixel + ivec2( 0, -1), lim);
++  vec3 cW = FetchClamp(pixel + ivec2(-1,  0), lim);
++  vec3 cE = FetchClamp(pixel + ivec2( 1,  0), lim);
++  vec3 cS = FetchClamp(pixel + ivec2( 0,  1), lim);
++  texel = FsrRcasCore(c0, cN, cW, cE, cS, rampa.mezcla.w);
++#else
++  texel = FsrEasuRcas(pixel, lim, rampa.mezcla.w);
++#endif
+ #elif EXACTA
+   texel = texelFetch(origen, pixel, 0).rgb;
+ #else
+@@ -261,7 +401,7 @@
+   float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+   c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
+   c = pow(max(c, vec3(0.0001)), vec3(rampa.mezcla.z));
+-  vec2 uv = (vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy;
++  vec2 uv = (vec2(uvec2(pixel)) + 0.5) * rampa.efectos.zw;
+   float v = rampa.efectos.x;
+   c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
+        (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
+@@ -328,7 +468,7 @@
+ }
+ )";
+ 
+-constexpr uint32_t kRampaExacta = 1, kRampaGraduacion = 2, kRampaFxaa = 4;
++constexpr uint32_t kRampaExacta = 1, kRampaGraduacion = 2, kRampaFxaa = 4, kRampaFsr = 8;
+ constexpr uint32_t kBytesUboRampa = 4 * 16;  // mezcla, efectos, desplazamiento, inverso (the ramp is a texture)
+ 
+ constexpr uint32_t kBytesVolcado = 48u << 20;  // the frame dump's read-back block (PedirVolcado)
+@@ -1270,7 +1410,8 @@
+       const bool se_lee = maximo_lectura > 0 && texels_resuelta <= uint64_t(maximo_lectura) &&
+                           texels_resuelta >= uint64_t(std::max(0, minimo_lectura));
+       const bool frontal_perezoso = REXCVAR_GET(nfsmw_nativo_frontal_perezoso);  // read each time: the game can switch it (ds2 safe mode)
+-      const bool frontal = frontal_perezoso && !frontal_apagado_ && base_resuelta == ultimo_frontal_ && !encoger &&
++      const bool frontal = frontal_perezoso && !frontal_apagado_ &&
++                           (base_resuelta == ultimo_frontal_ || base_resuelta == penultimo_frontal_) && !encoger &&
+                            !se_lee && x0 == 0 && y0 == 0 && dx == 0 && dy == 0 && ancho == resuelta->imagen.ancho &&
+                            alto == resuelta->imagen.alto;
+       // What the resolve reads must be there: the useful area grows to it, a pending clear is done, the band too.
+@@ -2109,7 +2250,7 @@
+ }
+ 
+ const DkShader* RenderDk::ShaderRampa(uint32_t variante) {
+-  variante &= 7;
++  variante &= 15;
+   if (rampas_[variante]) {
+     return rampas_[variante].get();
+   }
+@@ -2121,6 +2262,7 @@
+   glsl += (variante & kRampaExacta) ? "#define EXACTA 1\n" : "#define EXACTA 0\n";
+   glsl += (variante & kRampaGraduacion) ? "#define GRADUACION 1\n" : "#define GRADUACION 0\n";
+   glsl += (variante & kRampaFxaa) ? "#define FXAA 1\n" : "#define FXAA 0\n";
++  glsl += (variante & kRampaFsr) ? "#define FSR 1\n" : "#define FSR 0\n";
+   glsl += rampa_gamma_ ? "#define RAMPA 1\n" : "#define RAMPA 0\n";
+   glsl += kFsRampa;
+   const uint64_t inicio = deko::AhoraNs();
+@@ -2130,9 +2272,9 @@
+     REXLOG_ERROR("[deko3d] no se pudo compilar la variante {} del pixel shader de la salida: {}", variante, r.log);
+     return nullptr;
+   }
+-  REXLOG_INFO("[deko3d] salida: variante {} (exacta {}, graduacion {}, FXAA {}) compilada en {:.1f} ms", variante,
+-              (variante & kRampaExacta) != 0, (variante & kRampaGraduacion) != 0, (variante & kRampaFxaa) != 0,
+-              double(deko::AhoraNs() - inicio) / 1e6);
++  REXLOG_INFO("[deko3d] salida: variante {} (exacta {}, graduacion {}, FXAA {}, FSR {}) compilada en {:.1f} ms",
++              variante, (variante & kRampaExacta) != 0, (variante & kRampaGraduacion) != 0,
++              (variante & kRampaFxaa) != 0, (variante & kRampaFsr) != 0, double(deko::AhoraNs() - inicio) / 1e6);
+   rampas_[variante] = std::move(shader);
+   return rampas_[variante].get();
+ }
+@@ -2151,12 +2293,17 @@
+   }
+   const bool exacta = ancho_salida == ancho && alto_salida == alto;
+   const bool fxaa = hooks_.Fxaa();
++  const bool fsr = !fxaa && hooks_.Fsr();
+   if (fxaa != fxaa_anotado_) {
+     fxaa_anotado_ = fxaa;
+     REXLOG_INFO("[deko3d] antialiasing en la salida: {}", fxaa ? "FXAA" : "ninguno");
+   }
++  if (fsr != fsr_anotado_) {
++    fsr_anotado_ = fsr;
++    REXLOG_INFO("[deko3d] escalado/nitidez en la salida: {}", fsr ? "AMD FSR 1.0 (EASU + RCAS)" : "ninguno");
++  }
+   const DkShader* fs = ShaderRampa((exacta ? kRampaExacta : 0) | (graduacion_ ? kRampaGraduacion : 0) |
+-                                   (fxaa ? kRampaFxaa : 0));
++                                   (fxaa ? kRampaFxaa : 0) | (fsr ? kRampaFsr : 0));
+   if (!fs) {
+     fs = ShaderRampa(kRampaExacta);
+   }
+@@ -2185,9 +2332,15 @@
+   if (!ubo) {
+     return false;
+   }
+-  const int32_t desplazamiento[4] = {0, 0, 0, 0};
+-  const float inverso[4] = {1.0f / float(std::max(ancho, 1u)), 1.0f / float(std::max(alto, 1u)), 0.0f, 0.0f};
+-  std::memcpy(ubo.cpu, rampa_valores_.data() + 256 * 4, 8 * sizeof(float));  // mezcla, efectos
++  float extra_ubo[8];
++  std::memcpy(extra_ubo, rampa_valores_.data() + 256 * 4, sizeof(extra_ubo));
++  extra_ubo[3] = fsr ? std::clamp(hooks_.FsrNitidez(), 0.0f, 1.0f) : 0.0f;
++  extra_ubo[6] = 1.0f / float(std::max(ancho_salida, 1u));
++  extra_ubo[7] = 1.0f / float(std::max(alto_salida, 1u));
++  const int32_t desplazamiento[4] = {0, 0, int32_t(std::max(ancho, 1u) - 1u), int32_t(std::max(alto, 1u) - 1u)};
++  const float inverso[4] = {1.0f / float(std::max(ancho, 1u)), 1.0f / float(std::max(alto, 1u)),
++                            float(std::max(ancho, 1u)), float(std::max(alto, 1u))};
++  std::memcpy(ubo.cpu, extra_ubo, sizeof(extra_ubo));
+   std::memcpy(ubo.cpu + 32, desplazamiento, sizeof(desplazamiento));
+   std::memcpy(ubo.cpu + 48, inverso, sizeof(inverso));
+   const uint32_t ranura = VistaDe(origen, 0x688 /* RGBA */, 0x688);
+@@ -2275,7 +2428,10 @@
+   bool pintado = false;
+   bool llamada = false;
+   const uint32_t base = (swap.dword[1] & 0xFFFFF000) & 0x1FFFFFFF;
+-  ultimo_frontal_ = base;  // nfsmw_nativo_frontal_perezoso: the next resolve here may go to the Swap directly
++  if (base && base != ultimo_frontal_) {
++    penultimo_frontal_ = ultimo_frontal_;
++    ultimo_frontal_ = base;  // nfsmw_nativo_frontal_perezoso: tracks double-buffered front buffers
++  }
+   // The front buffer is still in its render target (and the texture was not written): painted from there.
+   const bool desde_destino = frontal_.pendiente && frontal_.base == base;
+   const ImagenDk* origen = desde_destino ? frontal_.destino : TexturaResuelta(base);
+@@ -2305,9 +2461,9 @@
+       contexto.SetIs8bpc(true);
+       const ImagenDk* fuente = origen;
+       if (desde_destino) {
+-        // From the target only texel for texel at the same size (it is taller than the front buffer); otherwise, or
+-        // with FXAA, the copy is made now and painted as always.
+-        if (hooks_.Fxaa() || contexto.ancho() != w || contexto.alto() != h) {
++        // From the target directly when texel-for-texel or with FSR (which clamps texelFetch to w x h);
++        // with FXAA or plain bilinear scaling, materialize into the resolved texture first.
++        if (hooks_.Fxaa() || (!hooks_.Fsr() && (contexto.ancho() != w || contexto.alto() != h))) {
+           MaterializarFrontal();
+           fuente = TexturaResuelta(base);
+         } else {

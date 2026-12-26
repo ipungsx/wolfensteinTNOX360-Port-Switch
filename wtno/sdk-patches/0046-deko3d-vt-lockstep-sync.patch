@@ -1,0 +1,77 @@
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -901,9 +901,16 @@
+     }
+   }
+   const uint32_t ranura = VistaDe(textura.imagen, swizzle, tf.swizzle_host, formato_vista);
++  const ImagenDk& img_bandas = textura.imagen;
++  const uint32_t tile_by = 32;
++  const uint32_t tile_bx = bloques_x >= 64 ? (tf.bloque > 1 ? 32u : 64u) : bloques_x;
++  const bool por_bandas = !mosaico && !cubo && !volumen && capas == 1 && leer_base && base_ox == 0 &&
++                          base_oy == 0 && bloques_y >= tile_by * 2;
++  const bool con_mips = por_bandas && img_bandas.niveles > 1 && extension_mips > 0;
+   // Until its next check nothing about it changes: the draws' per-fetch cache keeps the answer that long.
++  // Linear VT textures (por_bandas) stay per-frame so a page-table change can wake physical caches immediately.
+   auto listo = [&]() {
+-    valido_hasta = textura.siguiente > fotograma_ ? textura.siguiente - 1 : fotograma_;
++    valido_hasta = (!por_bandas && textura.siguiente > fotograma_) ? textura.siguiente - 1 : fotograma_;
+     return ranura;
+   };
+   ancho_out = textura.imagen.ancho;
+@@ -911,7 +918,9 @@
+   if (textura.fotograma == fotograma_) {
+     return listo();  // already checked this frame
+   }
+-  if (textura.con_contenido && fotograma_ < textura.siguiente) {
++  const bool forzar_vt = por_bandas && !con_mips && vt_tabla_cambio_fotograma_ != 0 &&
++                         fotograma_ <= vt_tabla_cambio_fotograma_ + 1;
++  if (textura.con_contenido && !forzar_vt && fotograma_ < textura.siguiente) {
+     return listo();
+   }
+   textura.fotograma = fotograma_;
+@@ -948,24 +957,20 @@
+       }
+       // Linear 2D textures (e.g. id Tech 5 VT physical caches and multi-mip page tables) are updated in place by the CPU.
+       // Track Level 0 in 2D block tiles with XXH3 and upload only dirty horizontal tile runs; for multi-mip linear
+-      // textures, hash the mip chain separately in textura.huella_cruda and only re-upload mips when they change.
+-      const ImagenDk& img_bandas = textura.imagen;
+-      const uint32_t tile_by = 32;
+-      const uint32_t tile_bx = bloques_x >= 64 ? (tf.bloque > 1 ? 32u : 64u) : bloques_x;
+-      const bool por_bandas = !mosaico && !cubo && !volumen && capas == 1 && leer_base && base_ox == 0 &&
+-                              base_oy == 0 && bloques_y >= tile_by * 2;
++      // textures (VT page tables), check every frame when active and wake physical caches immediately on change so
++      // page tables and physical tiles never drift out of sync across new areas.
+       if (por_bandas) {
+         const uint8_t* const crudo_base = memoria_->TranslatePhysical(uint32_t(dir_base));
+-        const bool con_mips = img_bandas.niveles > 1 && extension_mips > 0;
+         const uint8_t* const crudo_mips = con_mips ? memoria_->TranslatePhysical(uint32_t(dir_mips)) : nullptr;
+         const uint64_t huella_mips = crudo_mips ? XXH3_64bits(crudo_mips, extension_mips) : 0;
+         const uint64_t fila_guest = uint64_t(std::max(pitch_bloques, bloques_x)) * tf.bytes;
+         const uint32_t n_cols = (bloques_x + tile_bx - 1) / tile_bx;
+         const uint32_t n_filas = (bloques_y + tile_by - 1) / tile_by;
+         const uint32_t n_tiles = n_cols * n_filas;
+-        const uint32_t min_intervalo = con_mips ? 2u
+-                                     : (extension >= (8u * 1024u * 1024u) ? 6u
+-                                        : (extension >= (2u * 1024u * 1024u) ? 4u : 1u));
++        const uint32_t min_intervalo = con_mips ? 1u
++                                     : (extension >= (8u * 1024u * 1024u) ? 4u
++                                        : (extension >= (2u * 1024u * 1024u) ? 2u : 1u));
++        const uint32_t max_intervalo = con_mips ? 2u : (extension >= (2u * 1024u * 1024u) ? 6u : 8u);
+         auto hash_tile = [&](uint32_t tx, uint32_t ty) -> uint64_t {
+           const uint32_t x0 = tx * tile_bx;
+           const uint32_t x1 = std::min(x0 + tile_bx, bloques_x);
+@@ -1007,7 +1012,12 @@
+           }
+           const bool mips_sucios = con_mips && huella_mips != textura.huella_cruda;
+           if (!alguna && !mips_sucios) {
+-            return sin_cambios();
++            textura.intervalo = std::min<uint32_t>(std::max<uint32_t>(textura.intervalo, min_intervalo) * 2u, max_intervalo);
++            textura.siguiente = fotograma_ + textura.intervalo;
++            return listo();
++          }
++          if (con_mips) {
++            vt_tabla_cambio_fotograma_ = fotograma_;
+           }
+           struct Tramo {
+             uint32_t x0, x1, y0, y1;

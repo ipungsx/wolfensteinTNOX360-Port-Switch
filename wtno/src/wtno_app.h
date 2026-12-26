@@ -87,6 +87,9 @@ class WtnoApp : public rex::ReXApp {
     DefaultFlag("nfsmw_dk_geometria_mb", "32");
     DefaultFlag("nfsmw_nativo_texturas_mb_max", "160");
     DefaultFlag("nfsmw_io_rangos_mb", "24");
+    // Pipeline GPU earlier on 160-230 draw frames (cuts 5-10 ms/frame GPU idle gap) and halve static mesh hashing.
+    DefaultFlag("nfsmw_dk_envio_parcial", "80");
+    DefaultFlag("nfsmw_dk_geometria_confianza", "2");
     DefaultFlag("audio_switch_tramas_en_cola", "16");
 #else
     DefaultFlag("gpu_plugin", "xenos");

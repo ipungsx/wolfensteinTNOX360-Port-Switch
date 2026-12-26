@@ -10,6 +10,16 @@ game_root = "@GAME@"
 file_path = "@XEX@"
 out_directory_path = "generated/default"
 includes = ["wtno_functions.toml", "wtno_leaf_functions.toml"]
+# CPU local register promotion (LOCALREGS=1): keeps scratch, CR/CTR/XER, and non-volatile PPC registers in
+# hardware AArch64 registers across ~54k functions instead of spilling to ctx on every instruction.
+# The 6 setjmp callers are pinned to ctx via share_registers = true in wtno_functions.toml; MSVC SEH funclets
+# are detected automatically by markFuncletRegisterSharing().
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+cr_as_local = true
+non_argument_as_local = true
+non_volatile_as_local = true
 # The CRT's setjmp/longjmp, replaced by the runtime's ppc_setjmp/ppc_longjmp (the same CRT layout as condemned-nx:
 # setjmp saves f14-f31 at 0, r13-r31 at 152; longjmp restores them through r7 = r3).
 setjmp_address = 0x830DA930

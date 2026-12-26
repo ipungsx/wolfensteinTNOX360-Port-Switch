@@ -1,0 +1,30 @@
+diff --git a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -1754,9 +1754,25 @@
+     const bool prueba_z = (control_profundidad >> 1) & 0x1;
+     const bool escribe_z = prueba_z && ((control_profundidad >> 2) & 0x1);
+     const bool estencil = control_profundidad & 0x1;
++    bool escribe_estencil = false;
++    if (estencil) {
++      // Xenos stencil op 0 maps to DkStencilOp_Keep (1). When all active ops are KEEP or the write mask is 0,
++      // the draw only reads stencil, so early_fragment_tests is exact.
++      const uint32_t d = control_profundidad;
++      const uint8_t mascara_frente = uint8_t(r[gr::XE_GPU_REG_RB_STENCILREFMASK] >> 16);
++      const bool escribe_frente =
++          mascara_frente != 0 && (((d >> 11) & 0x7) != 0 || ((d >> 14) & 0x7) != 0 || ((d >> 17) & 0x7) != 0);
++      bool escribe_dorso = false;
++      if ((d >> 7) & 0x1) {
++        const uint8_t mascara_dorso = uint8_t(r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF] >> 16);
++        escribe_dorso =
++            mascara_dorso != 0 && (((d >> 23) & 0x7) != 0 || ((d >> 26) & 0x7) != 0 || ((d >> 29) & 0x7) != 0);
++      }
++      escribe_estencil = escribe_frente || escribe_dorso;
++    }
+     const bool ps_escribe_z = ps->salidas & 0x10;
+     const bool tardio = (especializacion & 0x2) || ps->descarta || ps_escribe_z;
+-    if (prueba_z && tardio && !escribe_z && !ps_escribe_z && !estencil && !clase.pantalla_completa_sin_z) {
++    if (prueba_z && tardio && !escribe_z && !ps_escribe_z && !escribe_estencil && !clase.pantalla_completa_sin_z) {
+       variante_ps |= kVarianteZTemprana;
+       ++dibujos_z_temprana_;
+     }

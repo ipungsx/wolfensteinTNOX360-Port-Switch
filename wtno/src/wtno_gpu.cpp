@@ -39,6 +39,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <rex/graphics/registers.h>
@@ -116,6 +117,7 @@ REXCVAR_DECLARE(bool, nfsmw_nativo_frontal_perezoso);
 REXCVAR_DECLARE(bool, nfsmw_dk_borrar_area_util);
 REXCVAR_DECLARE(bool, nfsmw_dk_borrado_color_aplazado);
 REXCVAR_DECLARE(bool, nfsmw_dk_borrado_z_aplazado);
+REXCVAR_DECLARE(int32_t, wtno_fps_lock);
 
 // Automatic data collection while the renderer is being brought up: nothing to press on the console.
 REXCVAR_DEFINE_BOOL(wtno_oclusion_real, false, "DS2",
@@ -817,6 +819,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
           }
           destinos_->Presentar(presenter_.get(), rex::x360::LeerTexturaSwap(registers_.data()), 1280, 720);
           wtno::menu::SincronizarInvitado(memory_);
+          PaceFrame();
           if (REXCVAR_GET(switch_omitir_pedido)) {
             REXCVAR_SET(switch_omitir_pedido, false);
             skip_mode_ = ((skip_mode_ ? skip_mode_ : skip_resume_) + 1) % kSkipModes;
@@ -2347,6 +2350,29 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   std::unordered_set<uint64_t> resolve_seen_;  // ResolveCatalog
   std::unordered_set<std::string> clear_shapes_;  // EmulateClear
   uint32_t clear_rect_ = 0;          // guest buffer with the emulated clears' rectangle
+  void PaceFrame() {
+    const int32_t limit = REXCVAR_GET(wtno_fps_lock);
+    if (limit <= 0) {
+      next_frame_deadline_ = Clock::time_point{};
+      return;
+    }
+    const auto step = std::chrono::microseconds(limit <= 45 ? 33333 : 16667);
+    const auto now = Clock::now();
+    if (next_frame_deadline_ == Clock::time_point{} || now > next_frame_deadline_ + std::chrono::milliseconds(100)) {
+      next_frame_deadline_ = now + step;
+      return;
+    }
+    if (now < next_frame_deadline_) {
+      std::this_thread::sleep_until(next_frame_deadline_);
+    }
+    next_frame_deadline_ += step;
+    const auto after = Clock::now();
+    if (next_frame_deadline_ < after) {
+      next_frame_deadline_ = after + step;
+    }
+  }
+
+  Clock::time_point next_frame_deadline_{};
   double next_auto_capture_s_ = 10, next_auto_dump_s_ = -1;  // AutomaticCollection
   uint32_t auto_captures_ = 0, auto_dumps_ = 0;
   uint64_t depth_greater_ = 0, depth_less_ = 0, clears_ = 0, clears_logged_ = 0, msaa_draws_ = 0;

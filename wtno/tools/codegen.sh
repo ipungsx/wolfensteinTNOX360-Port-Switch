@@ -18,7 +18,10 @@ CC_HOST="${CC_HOST:-$(command -v clang-20 || command -v clang-19 || command -v c
 CXX_HOST="${CXX_HOST:-$(command -v clang++-20 || command -v clang++-19 || command -v clang++)}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 
-REXGLUE="$HOST_SDK/out/linux-amd64/rexglue"
+REXGLUE="${REXGLUE:-$ROOT/sdk/out/linux-amd64/rexglue}"
+if [ ! -x "$REXGLUE" ]; then
+  REXGLUE="$HOST_SDK/out/linux-amd64/rexglue"
+fi
 if [ ! -x "$REXGLUE" ]; then
   echo "== rexglue v0.10.0 (host)"
   if [ ! -d "$HOST_SDK/.git" ]; then

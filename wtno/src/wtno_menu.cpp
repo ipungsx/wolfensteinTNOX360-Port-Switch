@@ -36,7 +36,12 @@
 REXCVAR_DEFINE_INT32(wtno_preset, 2, "WTNO", "Graphics preset (0=custom, 1=stock, 2=balanced, 3=perf, 4=ultra)")
     .range(0, 4);
 
+// Frame rate lock: 30 = 30 FPS (r_swapInterval=2 + pacer), 60 = 60 FPS (default), 0 = Unlocked.
+REXCVAR_DEFINE_INT32(wtno_fps_lock, 60, "WTNO", "FPS lock: 30, 60, or 0 (unlocked)").range(0, 60);
+
 // Renderer output & post-process options.
+REXCVAR_DEFINE_INT32(wtno_fsr, 50, "WTNO", "AMD FSR 1.0 EASU+RCAS sharpness percent (0=off, 25, 50, 75, 100)")
+    .range(0, 100);
 REXCVAR_DEFINE_BOOL(wtno_fxaa, false, "WTNO", "FXAA in the output pass (options menu)");
 REXCVAR_DEFINE_BOOL(wtno_grano_pelicula, false, "WTNO", "Film grain in the composite pass (options menu)");
 REXCVAR_DEFINE_BOOL(wtno_luz_volumetrica, false, "WTNO", "Volumetric light shafts (deko3d hook, options menu)");
@@ -46,7 +51,7 @@ REXCVAR_DEFINE_INT32(wtno_gamma, 100, "WTNO", "Gamma in the output pass in hundr
 
 // Live id Tech 5 engine graphics options (ONLY CVars that default to enabled=0 on Xbox 360; written to +0x20/+0x24).
 REXCVAR_DEFINE_INT32(wtno_escala_render, 75, "WTNO",
-                     "3D render resolution scale percent via rs_forceFractionX/Y (50, 65, 75, 85, 100; HUD stays 720p)")
+                     "3D render resolution scale percent via rs_forceFractionX/Y (50..100; HUD stays 720p)")
     .range(50, 100);
 REXCVAR_DEFINE_INT32(wtno_resolucion_sombras, 512, "WTNO", "Dim shadow map resolution cap (r_dimShadowResolutionCap)")
     .range(256, 768);
@@ -104,13 +109,15 @@ void MarcarSucio() { g_invitado_sucio.store(true, std::memory_order_release); }
 void AplicarPreset(int32_t preset) {
   if (preset <= 0 || preset > 4) return;
   // 1=Xbox 360 Stock, 2=Balanced, 3=Performance, 4=Ultra Perf
-  static constexpr int32_t kEscala[] = {75, 100, 75, 65, 50};
+  static constexpr int32_t kEscala[] = {75, 100, 75, 67, 50};
+  static constexpr int32_t kFsr[] = {50, 0, 50, 75, 75};
   static constexpr int32_t kSombrasRes[] = {512, 768, 512, 384, 256};
   static constexpr int32_t kLod[] = {75, 100, 75, 75, 50};
   const bool s = (preset == 1);
   const bool b = (preset <= 2);
   const bool p = (preset <= 3);
   REXCVAR_SET(wtno_escala_render, kEscala[preset]);
+  REXCVAR_SET(wtno_fsr, kFsr[preset]);
   REXCVAR_SET(wtno_resolucion_sombras, kSombrasRes[preset]);
   REXCVAR_SET(wtno_distancia_lod, kLod[preset]);
   REXCVAR_SET(wtno_sombras, p);
@@ -174,14 +181,35 @@ std::vector<Fila>& Filas() {
                  },
                  false, false});
 
-    f.push_back({"RENDER SCALE", "wtno_escala_render",
-                 {"50% (360P)", "65% (468P)", "75% (540P)", "85% (612P)", "100% (720P)"},
-                 {"50", "65", "75", "85", "100"},
-                 [] { return Cercano({50, 65, 75, 85, 100}, REXCVAR_GET(wtno_escala_render)); },
+    f.push_back({"FPS LOCK", "wtno_fps_lock", {"30 FPS", "60 FPS", "UNLOCKED"}, {"30", "60", "0"},
+                 [] {
+                   const int32_t v = REXCVAR_GET(wtno_fps_lock);
+                   return v <= 0 ? 2u : (v <= 45 ? 0u : 1u);
+                 },
                  [](size_t i) {
-                   static constexpr int32_t kEsc[] = {50, 65, 75, 85, 100};
+                   static constexpr int32_t kFps[] = {30, 60, 0};
+                   REXCVAR_SET(wtno_fps_lock, kFps[i]);
+                   MarcarSucio();
+                 },
+                 false, false});
+
+    f.push_back({"RENDER SCALE", "wtno_escala_render",
+                 {"50% (360P)", "60% (432P)", "67% (480P)", "75% (540P)", "85% (612P)", "100% (720P)"},
+                 {"50", "60", "67", "75", "85", "100"},
+                 [] { return Cercano({50, 60, 67, 75, 85, 100}, REXCVAR_GET(wtno_escala_render)); },
+                 [](size_t i) {
+                   static constexpr int32_t kEsc[] = {50, 60, 67, 75, 85, 100};
                    REXCVAR_SET(wtno_escala_render, kEsc[i]);
                    MarcarSucio();
+                 },
+                 false, true});
+
+    f.push_back({"AMD FSR 1.0", "wtno_fsr", {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"},
+                 {"0", "25", "50", "75", "100"},
+                 [] { return Cercano({0, 25, 50, 75, 100}, REXCVAR_GET(wtno_fsr)); },
+                 [](size_t i) {
+                   static constexpr int32_t kFsr[] = {0, 25, 50, 75, 100};
+                   REXCVAR_SET(wtno_fsr, kFsr[i]);
                  },
                  false, true});
 
@@ -449,10 +477,12 @@ inline void EscribirCVarFloat(rex::memory::Memory* mem, uint32_t addr, float val
   *mem->TranslateVirtual<uint32_t*>(addr) = __builtin_bswap32(std::bit_cast<uint32_t>(valor));
 }
 
-// FXAA, brightness and gamma in the output pass.
+// FXAA, AMD FSR 1.0, brightness and gamma in the output pass.
 class Ganchos : public rex::x360::RenderHooks {
  public:
   bool Fxaa() override { return REXCVAR_GET(wtno_fxaa); }
+  bool Fsr() override { return REXCVAR_GET(wtno_fsr) > 0; }
+  float FsrNitidez() override { return float(std::clamp(REXCVAR_GET(wtno_fsr), 0, 100)) * 0.01f; }
   rex::x360::PostProcess Posproceso() override {
     rex::x360::PostProcess p;
     const int32_t brillo = REXCVAR_GET(wtno_brillo), gamma = REXCVAR_GET(wtno_gamma);
@@ -473,10 +503,10 @@ void CargarOpciones() {
   if (!std::filesystem::exists(Fichero(), ec)) return;
   rex::cvar::LoadConfig(Fichero());
   MarcarSucio();
-  REXLOG_INFO("wtno: opciones de {} (preset {}, escala {}%, GPU {} MHz, sombras {}@{}px, audio_q {})",
-              Fichero().string(), REXCVAR_GET(wtno_preset), REXCVAR_GET(wtno_escala_render),
-              REXCVAR_GET(wtno_gpu_portatil_mhz), REXCVAR_GET(wtno_sombras), REXCVAR_GET(wtno_resolucion_sombras),
-              REXCVAR_GET(audio_switch_tramas_en_cola));
+  REXLOG_INFO("wtno: opciones de {} (preset {}, fps {}, escala {}%, FSR {}%, GPU {} MHz, sombras {}@{}px, audio_q {})",
+              Fichero().string(), REXCVAR_GET(wtno_preset), REXCVAR_GET(wtno_fps_lock),
+              REXCVAR_GET(wtno_escala_render), REXCVAR_GET(wtno_fsr), REXCVAR_GET(wtno_gpu_portatil_mhz),
+              REXCVAR_GET(wtno_sombras), REXCVAR_GET(wtno_resolucion_sombras), REXCVAR_GET(audio_switch_tramas_en_cola));
 }
 
 void Instalar() {
@@ -486,17 +516,20 @@ void Instalar() {
 
 void SincronizarInvitado(rex::memory::Memory* mem) {
   if (!mem) return;
-  static uint32_t contador = 0;
-  const bool sucio = g_invitado_sucio.exchange(false, std::memory_order_acquire);
-  // Refresh on change and periodically (every 60 swaps) so level loads cannot reset our flags.
-  if (!sucio && (contador++ % 60u) != 0u) return;
+  g_invitado_sucio.store(false, std::memory_order_relaxed);
 
-  // Skip GPU occlusion query culling checks while keeping the depth prepass (r_skipOcclusionSurfaces=0)
-  // and all CPU frustum culling active.
+  // Skip GPU occlusion query culling checks every frame (costs ~0.2 us) so level/checkpoint loads can never
+  // revert them and trigger occlusion flicker, while keeping depth prepass and CPU frustum culling active.
   EscribirCVar(mem, 0x834B70D0u, 1);  // r_skipNodeGPUCulling
   EscribirCVar(mem, 0x834B7170u, 1);  // r_skipAreaGPUCulling
   EscribirCVar(mem, 0x834B7210u, 1);  // r_skipModelGPUCulling
   EscribirCVar(mem, 0x834B72B0u, 1);  // r_skipLightGPUCulling
+  EscribirCVar(mem, 0x834B7EE0u, 0);  // r_dimShadowUseQuery (disable dim-shadow GPU occlusion queries)
+
+  // Guest swap interval matching FPS LOCK (2 = 30 Hz, 1 = 60 Hz, 0 = unlocked).
+  const int32_t fps_lock = REXCVAR_GET(wtno_fps_lock);
+  const int32_t swap_interval = fps_lock <= 0 ? 0 : (fps_lock <= 45 ? 2 : 1);
+  EscribirCVar(mem, 0x834B96E0u, swap_interval);  // r_swapInterval
 
   // Native id Tech 5 3D resolution scaling (HUD/UI remains 1280x720), shadow map cap, and LOD distance.
   const float escala = float(std::clamp(REXCVAR_GET(wtno_escala_render), 50, 100)) * 0.01f;
