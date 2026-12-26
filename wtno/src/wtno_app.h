@@ -82,7 +82,11 @@ class WtnoApp : public rex::ReXApp {
     DefaultFlag("nfsmw_nativo_leer_resueltas_texels", "20480");
     // Linear VT physical caches use 2D dirty-tile hashing in texturas.cpp; tiled static textures keep sampled hashing.
     DefaultFlag("nfsmw_nativo_huellas_kb_fotograma", "4096");
-    DefaultFlag("nfsmw_dk_subida_mb", "48");
+    // Keep Switch RAM headroom for multi-level guest physical allocations (avoids 0x0000CE01 OOM hangs).
+    DefaultFlag("nfsmw_dk_subida_mb", "24");
+    DefaultFlag("nfsmw_dk_geometria_mb", "32");
+    DefaultFlag("nfsmw_nativo_texturas_mb_max", "160");
+    DefaultFlag("nfsmw_io_rangos_mb", "24");
     DefaultFlag("audio_switch_tramas_en_cola", "16");
 #else
     DefaultFlag("gpu_plugin", "xenos");
