@@ -1,0 +1,156 @@
+Keep r12 in ctx, gate non-argument local registers on !fn.sharesRegisters(), and save/restore
+localized non-volatiles around ppc_setjmp.
+
+Xbox 360 MSVC ABI passes live-in values in r12 to __chkstk, _CallSettingFrame, inline SEH
+__finally funclets, and C++ EH unwind funclets. Localizing r12 zeroed the frame pointer in
+funclets (e.g. sub_82F4D320 reading ctx.r31 + 96 -> 0xFFFFFF20 on boot). Split tail fragments
+in wtno_leaf_functions.toml also inherit r11/f0 from their owner, so non-argument locals must
+respect share_registers and sync across emit_call_sharing_registers().
+
+diff --git a/src/codegen/builders/context.cpp b/src/codegen/builders/context.cpp
+index 1498c83..440e8f0 100644
+--- a/src/codegen/builders/context.cpp
++++ b/src/codegen/builders/context.cpp
+@@ -50,8 +50,12 @@ bool BuilderContext::localizeNonVolatiles() const {
+ 
+ std::string BuilderContext::r(size_t index) {
+   const auto& cfg = config();
+-  if ((cfg.nonArgumentRegistersAsLocalVariables &&
+-       (index == 0 || index == 2 || index == 11 || index == 12)) ||
++  // Keep r12 in ctx: Xbox 360 MSVC ABI passes live-in arguments in r12 to __chkstk,
++  // _CallSettingFrame, inline SEH __finally funclets, and C++ EH unwind funclets.
++  // Gate non-argument scratch locals on !fn.sharesRegisters() so split tail fragments
++  // read their owner's live r0/r2/r11 from ctx.
++  if ((cfg.nonArgumentRegistersAsLocalVariables && !fn.sharesRegisters() &&
++       (index == 0 || index == 2 || index == 11)) ||
+       (localizeNonVolatiles() && index >= 14)) {
+     locals.r[index] = true;
+     return fmt::format("r{}", index);
+@@ -61,7 +65,7 @@ std::string BuilderContext::r(size_t index) {
+ 
+ std::string BuilderContext::f(size_t index) {
+   const auto& cfg = config();
+-  if ((cfg.nonArgumentRegistersAsLocalVariables && index == 0) ||
++  if ((cfg.nonArgumentRegistersAsLocalVariables && !fn.sharesRegisters() && index == 0) ||
+       (localizeNonVolatiles() && index >= 14)) {
+     locals.f[index] = true;
+     return fmt::format("f{}", index);
+@@ -71,7 +75,8 @@ std::string BuilderContext::f(size_t index) {
+ 
+ std::string BuilderContext::v(size_t index) {
+   const auto& cfg = config();
+-  if ((cfg.nonArgumentRegistersAsLocalVariables && (index >= 32 && index <= 63)) ||
++  if ((cfg.nonArgumentRegistersAsLocalVariables && !fn.sharesRegisters() &&
++       (index >= 32 && index <= 63)) ||
+       (localizeNonVolatiles() && ((index >= 14 && index <= 31) || (index >= 64 && index <= 127)))) {
+     locals.v[index] = true;
+     return fmt::format("v{}", index);
+@@ -190,12 +195,34 @@ void BuilderContext::emit_function_call(uint32_t address) {
+   }
+ 
+   if (address == cfg.setJmpAddress) {
+-    // Save PPCContext for restoration after longjmp
++    // Save PPCContext (plus any live localized non-volatiles) for restoration after longjmp
++    std::vector<std::string> saved;
++    if (localizeNonVolatiles()) {
++      for (size_t i = 14; i < 32; ++i)
++        if (locals.r[i])
++          saved.push_back(r(i));
++      for (size_t i = 14; i < 32; ++i)
++        if (locals.f[i])
++          saved.push_back(f(i));
++      for (size_t i = 14; i < 128; ++i)
++        if ((i < 32 || i >= 64) && locals.v[i])
++          saved.push_back(v(i));
++    }
+     println("\t{} = ctx;", env());
++    for (const auto& reg : saved)
++      println("\t{}.{} = {};", env(), reg, reg);
+     // Use custom ppc_setjmp that uses guest address as key
+     println("\t{}.s64 = ppc_setjmp({}.u32);", temp(), r(3));
+-    // Restore PPCContext if returning from longjmp
+-    println("\tif ({}.s64 != 0) ctx = {};", temp(), env());
++    // Restore PPCContext and localized non-volatiles if returning from longjmp
++    if (saved.empty()) {
++      println("\tif ({}.s64 != 0) ctx = {};", temp(), env());
++    } else {
++      println("\tif ({}.s64 != 0) {{", temp());
++      println("\t\tctx = {};", env());
++      for (const auto& reg : saved)
++        println("\t\t{} = {}.{};", reg, env(), reg);
++      println("\t}}");
++    }
+     println("\t{} = {};", r(3), temp());
+     return;
+   }
+@@ -286,8 +313,8 @@ bool BuilderContext::localizesAnything() const {
+   if (fn.sharesRegisters())
+     return false;
+   const auto& cfg = config();
+-  return cfg.nonVolatileRegistersAsLocalVariables || cfg.crRegistersAsLocalVariables ||
+-         cfg.ctrAsLocalVariable || cfg.xerAsLocalVariable;
++  return cfg.nonVolatileRegistersAsLocalVariables || cfg.nonArgumentRegistersAsLocalVariables ||
++         cfg.crRegistersAsLocalVariables || cfg.ctrAsLocalVariable || cfg.xerAsLocalVariable;
+ }
+ 
+ void BuilderContext::emit_call_sharing_registers(const std::string& call, bool copyBack,
+@@ -299,23 +326,32 @@ void BuilderContext::emit_call_sharing_registers(const std::string& call, bool c
+   // Every register the callee may read: those this function has localized so far. A
+   // fragment reads what its owner set up, and the owner set it up before jumping. Copying
+   // only those keeps the cost down on indirect tail jumps, which all go through here.
+-  std::vector<std::string> regs;
++  struct SyncReg {
++    std::string name;
++    bool nonVolatile;
++  };
++  std::vector<SyncReg> regs;
++  for (size_t i : {0u, 2u, 11u})
++    if (locals.r[i])
++      regs.push_back({r(i), false});
+   for (size_t i = 14; i < 32; ++i)
+     if (locals.r[i])
+-      regs.push_back(r(i));
++      regs.push_back({r(i), true});
++  if (locals.f[0])
++    regs.push_back({f(0), false});
+   for (size_t i = 14; i < 32; ++i)
+     if (locals.f[i])
+-      regs.push_back(f(i));
++      regs.push_back({f(i), true});
+   for (size_t i = 14; i < 128; ++i)
+-    if ((i < 32 || i >= 64) && locals.v[i])
+-      regs.push_back(v(i));
++    if (locals.v[i])
++      regs.push_back({v(i), i < 32 || i >= 64});
+   for (size_t i = 0; i < 8; ++i)
+     if (locals.cr[i])
+-      regs.push_back(cr(i));
++      regs.push_back({cr(i), false});
+   if (locals.ctr)
+-    regs.push_back(ctr());
++    regs.push_back({ctr(), false});
+   if (locals.xer)
+-    regs.push_back(xer());
++    regs.push_back({xer(), false});
+   if (regs.empty()) {
+     println("{}{}", indent, call);
+     return;
+@@ -323,13 +359,13 @@ void BuilderContext::emit_call_sharing_registers(const std::string& call, bool c
+ 
+   println("{}{{", indent);
+   for (const auto& reg : regs)
+-    println("{}\tconst auto s_{} = ctx.{}; ctx.{} = {};", indent, reg, reg, reg, reg);
++    println("{}\tconst auto s_{} = ctx.{}; ctx.{} = {};", indent, reg.name, reg.name, reg.name,
++            reg.name);
+   println("{}\t{}", indent, call);
+   for (const auto& reg : regs) {
+-    const bool back = copyBack && (reg[0] == 'r' || reg[0] == 'f' || reg[0] == 'v');
+-    if (back)
+-      println("{}\t{} = ctx.{};", indent, reg, reg);
+-    println("{}\tctx.{} = s_{};", indent, reg, reg);
++    if (copyBack && reg.nonVolatile)
++      println("{}\t{} = ctx.{};", indent, reg.name, reg.name);
++    println("{}\tctx.{} = s_{};", indent, reg.name, reg.name);
+   }
+   println("{}}}", indent);
+ }

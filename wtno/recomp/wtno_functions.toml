@@ -1,12 +1,9 @@
-# Functions the analysis missed or that need ctx-backed registers (setjmp callers).
+# Functions the analysis missed or split tail fragments that inherit registers from their owner.
 [functions]
 # SwitchToFiber's body (tail-branched from the 0x82F45EF8 thunk; replaced by the rexcrt hook, kept so the branch
 # resolves). Ends with a tail branch to the KeSetCurrentStackPointers thunk.
 0x82F4E040 = { size = 0x40C, share_registers = true }
-# Guest functions that invoke CRT setjmp (0x830DA930): keep non-volatile registers in ctx so longjmp restores them.
-0x82E52270 = { size = 0x300, share_registers = true }
-0x82E59938 = { size = 0x2B8, share_registers = true }
-0x82FBAA20 = { size = 0x138, share_registers = true }
-0x82FBAB80 = { size = 0x138, share_registers = true }
-0x83085A90 = { size = 0x5CC, share_registers = true }
-0x83086060 = { size = 0x47C, share_registers = true }
+# Split tail fragment of sub_83003838 that reads caller's live r11 on entry.
+0x830038AC = { size = 0x14, share_registers = true }
+# Split 1-instruction fragment reading r14 without a prologue.
+0x830EED24 = { size = 0x4, share_registers = true }

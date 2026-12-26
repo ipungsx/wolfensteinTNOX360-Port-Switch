@@ -10,10 +10,10 @@ game_root = "@GAME@"
 file_path = "@XEX@"
 out_directory_path = "generated/default"
 includes = ["wtno_functions.toml", "wtno_leaf_functions.toml"]
-# CPU local register promotion (LOCALREGS=1): keeps scratch, CR/CTR/XER, and non-volatile PPC registers in
-# hardware AArch64 registers across ~54k functions instead of spilling to ctx on every instruction.
-# The 6 setjmp callers are pinned to ctx via share_registers = true in wtno_functions.toml; MSVC SEH funclets
-# are detected automatically by markFuncletRegisterSharing().
+# CPU local register promotion (LOCALREGS=1): keeps scratch (r0/r2/r11/f0/v32..63), CR/CTR/XER, and
+# non-volatile PPC registers in hardware AArch64 registers across ~54k functions instead of spilling to ctx.
+# sdk-patches/0048 keeps r12 in ctx (ABI live-in for __chkstk, _CallSettingFrame, and SEH/C++ EH funclets),
+# gates non-argument locals on !share_registers, and saves/restores localized non-volatiles around ppc_setjmp.
 ctr_as_local = true
 xer_as_local = true
 reserved_as_local = true
