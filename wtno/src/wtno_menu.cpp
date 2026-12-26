@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -31,19 +32,26 @@
 #include <switch.h>
 #endif
 
-// Performance preset: 0 = Custom, 1 = Xbox 360 (Stock, default), 2 = Balanced, 3 = Performance, 4 = Ultra Perf.
-REXCVAR_DEFINE_INT32(wtno_preset, 1, "WTNO", "Graphics preset (0=custom, 1=stock, 2=balanced, 3=perf, 4=ultra)")
+// Performance preset: 0 = Custom, 1 = Xbox 360 (Stock), 2 = Balanced (default), 3 = Performance, 4 = Ultra Perf.
+REXCVAR_DEFINE_INT32(wtno_preset, 2, "WTNO", "Graphics preset (0=custom, 1=stock, 2=balanced, 3=perf, 4=ultra)")
     .range(0, 4);
 
 // Renderer output & post-process options.
 REXCVAR_DEFINE_BOOL(wtno_fxaa, false, "WTNO", "FXAA in the output pass (options menu)");
-REXCVAR_DEFINE_BOOL(wtno_grano_pelicula, true, "WTNO", "Film grain in the composite pass (options menu)");
-REXCVAR_DEFINE_BOOL(wtno_luz_volumetrica, true, "WTNO", "Volumetric light shafts (deko3d hook, options menu)");
+REXCVAR_DEFINE_BOOL(wtno_grano_pelicula, false, "WTNO", "Film grain in the composite pass (options menu)");
+REXCVAR_DEFINE_BOOL(wtno_luz_volumetrica, false, "WTNO", "Volumetric light shafts (deko3d hook, options menu)");
 REXCVAR_DEFINE_INT32(wtno_brillo, 0, "WTNO", "Brightness in the output pass, -5 to +5 (options menu)").range(-5, 5);
 REXCVAR_DEFINE_INT32(wtno_gamma, 100, "WTNO", "Gamma in the output pass in hundredths, 80 to 120 (options menu)")
     .range(80, 120);
 
-// Live id Tech 5 engine graphics options (ONLY CVars that default to enabled=0 on Xbox 360; written to +0x20).
+// Live id Tech 5 engine graphics options (ONLY CVars that default to enabled=0 on Xbox 360; written to +0x20/+0x24).
+REXCVAR_DEFINE_INT32(wtno_escala_render, 75, "WTNO",
+                     "3D render resolution scale percent via rs_forceFractionX/Y (50, 65, 75, 85, 100; HUD stays 720p)")
+    .range(50, 100);
+REXCVAR_DEFINE_INT32(wtno_resolucion_sombras, 512, "WTNO", "Dim shadow map resolution cap (r_dimShadowResolutionCap)")
+    .range(256, 768);
+REXCVAR_DEFINE_INT32(wtno_distancia_lod, 75, "WTNO", "LOD distance scale percent (r_distanceScaleLOD: 50, 75, 100)")
+    .range(50, 100);
 REXCVAR_DEFINE_BOOL(wtno_sombras, true, "WTNO", "Dynamic shadows (r_skipShadows)");
 REXCVAR_DEFINE_BOOL(wtno_sombras_tenues, true, "WTNO", "Dim shadows (r_skipDimShadows)");
 REXCVAR_DEFINE_BOOL(wtno_iluminacion_dinamica, true, "WTNO", "Dynamic lighting (r_skipDynamicLighting)");
@@ -52,9 +60,9 @@ REXCVAR_DEFINE_BOOL(wtno_particulas, true, "WTNO", "Particles (r_skipParticles)"
 REXCVAR_DEFINE_BOOL(wtno_decals, true, "WTNO", "Decals (r_skipDecals)");
 REXCVAR_DEFINE_BOOL(wtno_niebla, true, "WTNO", "Fog (r_skipFog)");
 REXCVAR_DEFINE_BOOL(wtno_destellos, true, "WTNO", "Lens flares and glare (r_skipFlares / Glare)");
-REXCVAR_DEFINE_BOOL(wtno_distorsion, true, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
+REXCVAR_DEFINE_BOOL(wtno_distorsion, false, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
 REXCVAR_DEFINE_BOOL(wtno_detalle, true, "WTNO", "Detail meshes (r_skipDetail)");
-REXCVAR_DEFINE_BOOL(wtno_tela, true, "WTNO", "Cloth simulation (r_skipCloth)");
+REXCVAR_DEFINE_BOOL(wtno_tela, false, "WTNO", "Cloth simulation (r_skipCloth)");
 REXCVAR_DEFINE_INT32(wtno_job_threads, 3, "WTNO", "Engine job worker threads: 0=stock(6), 2-4 tuned for Switch 3 cores")
     .range(0, 4);
 
@@ -96,9 +104,15 @@ void MarcarSucio() { g_invitado_sucio.store(true, std::memory_order_release); }
 void AplicarPreset(int32_t preset) {
   if (preset <= 0 || preset > 4) return;
   // 1=Xbox 360 Stock, 2=Balanced, 3=Performance, 4=Ultra Perf
+  static constexpr int32_t kEscala[] = {75, 100, 75, 65, 50};
+  static constexpr int32_t kSombrasRes[] = {512, 768, 512, 384, 256};
+  static constexpr int32_t kLod[] = {75, 100, 75, 75, 50};
   const bool s = (preset == 1);
   const bool b = (preset <= 2);
   const bool p = (preset <= 3);
+  REXCVAR_SET(wtno_escala_render, kEscala[preset]);
+  REXCVAR_SET(wtno_resolucion_sombras, kSombrasRes[preset]);
+  REXCVAR_SET(wtno_distancia_lod, kLod[preset]);
   REXCVAR_SET(wtno_sombras, p);
   REXCVAR_SET(wtno_sombras_tenues, b);
   REXCVAR_SET(wtno_iluminacion_dinamica, true);
@@ -159,6 +173,35 @@ std::vector<Fila>& Filas() {
                    AplicarPreset(int32_t(i));
                  },
                  false, false});
+
+    f.push_back({"RENDER SCALE", "wtno_escala_render",
+                 {"50% (360P)", "65% (468P)", "75% (540P)", "85% (612P)", "100% (720P)"},
+                 {"50", "65", "75", "85", "100"},
+                 [] { return Cercano({50, 65, 75, 85, 100}, REXCVAR_GET(wtno_escala_render)); },
+                 [](size_t i) {
+                   static constexpr int32_t kEsc[] = {50, 65, 75, 85, 100};
+                   REXCVAR_SET(wtno_escala_render, kEsc[i]);
+                   MarcarSucio();
+                 },
+                 false, true});
+
+    f.push_back({"SHADOW RES", "wtno_resolucion_sombras", {"256", "384", "512", "768"}, {"256", "384", "512", "768"},
+                 [] { return Cercano({256, 384, 512, 768}, REXCVAR_GET(wtno_resolucion_sombras)); },
+                 [](size_t i) {
+                   static constexpr int32_t kRes[] = {256, 384, 512, 768};
+                   REXCVAR_SET(wtno_resolucion_sombras, kRes[i]);
+                   MarcarSucio();
+                 },
+                 false, true});
+
+    f.push_back({"LOD DISTANCE", "wtno_distancia_lod", {"50%", "75%", "100%"}, {"50", "75", "100"},
+                 [] { return Cercano({50, 75, 100}, REXCVAR_GET(wtno_distancia_lod)); },
+                 [](size_t i) {
+                   static constexpr int32_t kLod[] = {50, 75, 100};
+                   REXCVAR_SET(wtno_distancia_lod, kLod[i]);
+                   MarcarSucio();
+                 },
+                 false, true});
 
     // The handheld GPU clock through Horizon's own profiles (not an overclock). Docked is always 768 MHz.
     f.push_back({"GPU (HANDHELD)", "wtno_gpu_portatil_mhz", {"307 MHZ", "384 MHZ", "460 MHZ"}, {"0", "384", "460"},
@@ -402,6 +445,10 @@ inline void EscribirCVar(rex::memory::Memory* mem, uint32_t addr, int32_t valor)
   *mem->TranslateVirtual<uint32_t*>(addr) = __builtin_bswap32(static_cast<uint32_t>(valor));
 }
 
+inline void EscribirCVarFloat(rex::memory::Memory* mem, uint32_t addr, float valor) {
+  *mem->TranslateVirtual<uint32_t*>(addr) = __builtin_bswap32(std::bit_cast<uint32_t>(valor));
+}
+
 // FXAA, brightness and gamma in the output pass.
 class Ganchos : public rex::x360::RenderHooks {
  public:
@@ -426,9 +473,9 @@ void CargarOpciones() {
   if (!std::filesystem::exists(Fichero(), ec)) return;
   rex::cvar::LoadConfig(Fichero());
   MarcarSucio();
-  REXLOG_INFO("wtno: opciones de {} (preset {}, GPU {} MHz, aniso {}, FXAA {}, sombras {}, audio_q {})",
-              Fichero().string(), REXCVAR_GET(wtno_preset), REXCVAR_GET(wtno_gpu_portatil_mhz),
-              REXCVAR_GET(nfsmw_nativo_anisotropico), REXCVAR_GET(wtno_fxaa), REXCVAR_GET(wtno_sombras),
+  REXLOG_INFO("wtno: opciones de {} (preset {}, escala {}%, GPU {} MHz, sombras {}@{}px, audio_q {})",
+              Fichero().string(), REXCVAR_GET(wtno_preset), REXCVAR_GET(wtno_escala_render),
+              REXCVAR_GET(wtno_gpu_portatil_mhz), REXCVAR_GET(wtno_sombras), REXCVAR_GET(wtno_resolucion_sombras),
               REXCVAR_GET(audio_switch_tramas_en_cola));
 }
 
@@ -450,6 +497,14 @@ void SincronizarInvitado(rex::memory::Memory* mem) {
   EscribirCVar(mem, 0x834B7170u, 1);  // r_skipAreaGPUCulling
   EscribirCVar(mem, 0x834B7210u, 1);  // r_skipModelGPUCulling
   EscribirCVar(mem, 0x834B72B0u, 1);  // r_skipLightGPUCulling
+
+  // Native id Tech 5 3D resolution scaling (HUD/UI remains 1280x720), shadow map cap, and LOD distance.
+  const float escala = float(std::clamp(REXCVAR_GET(wtno_escala_render), 50, 100)) * 0.01f;
+  EscribirCVar(mem, 0x834BC2D8u, 3);                                                               // rs_enable (both)
+  EscribirCVarFloat(mem, 0x834BC32Cu, escala);                                                     // rs_forceFractionX
+  EscribirCVarFloat(mem, 0x834BC37Cu, escala);                                                     // rs_forceFractionY
+  EscribirCVar(mem, 0x834B8520u, std::clamp(REXCVAR_GET(wtno_resolucion_sombras), 256, 768));      // r_dimShadowResolutionCap
+  EscribirCVarFloat(mem, 0x8349DAA4u, float(std::clamp(REXCVAR_GET(wtno_distancia_lod), 50, 100)) * 0.01f);  // r_distanceScaleLOD
 
   // Live graphics options (only Xbox 360 stock-enabled passes; never enable unallocated PC-only passes).
   EscribirCVar(mem, 0x834B6950u, REXCVAR_GET(wtno_sombras) ? 0 : 1);               // r_skipShadows
