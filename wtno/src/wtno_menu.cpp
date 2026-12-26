@@ -60,6 +60,7 @@ REXCVAR_DEFINE_INT32(wtno_job_threads, 3, "WTNO", "Engine job worker threads: 0=
 
 REXCVAR_DECLARE(int32_t, wtno_gpu_portatil_mhz);        // wtno_app.h
 REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);    // sdk/src/x360/deko/texturas.cpp
+REXCVAR_DECLARE(bool, nfsmw_dk_compilar_en_fondo);      // sdk/src/x360/deko/dibujos.cpp
 REXCVAR_DECLARE(int32_t, audio_switch_tramas_en_cola);  // sdk/src/audio/switch/switch_audio_system.cpp
 REXCVAR_DECLARE(double, input_vibracion_fuerza);        // sdk/src/input/switch/switch_input_driver.cpp
 REXCVAR_DECLARE(bool, switch_contador_fps);             // sdk/src/input/switch/switch_input_driver.cpp
@@ -176,6 +177,13 @@ std::vector<Fila>& Filas() {
                    MarcarSucio();
                  },
                  false, false});
+
+    f.push_back({"SHADER COMPILE", "nfsmw_dk_compilar_en_fondo", {"IMMEDIATE", "BACKGROUND"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(nfsmw_dk_compilar_en_fondo)); },
+                 [](size_t i) {
+                   rex::cvar::SetFlagByName("nfsmw_dk_compilar_en_fondo", i == 1 ? "true" : "false");
+                 },
+                 true, false});
 
     f.push_back({"TEXTURE FILTERING", "nfsmw_nativo_anisotropico", {"TRILINEAR", "2x", "4x", "8x", "16x"},
                  {"0", "2", "4", "8", "16"},

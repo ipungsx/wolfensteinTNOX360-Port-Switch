@@ -1,0 +1,153 @@
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -946,21 +946,26 @@
+                                       : std::string("no"),
+                     presupuesto_huellas_ >> 10);
+       }
+-      // Linear 1-mip 2D textures (e.g. id Tech 5 VT physical caches and page tables) are updated in place by the CPU.
+-      // Track 2D block tiles with XXH3 and upload only dirty horizontal tile runs instead of full-width bands.
++      // Linear 2D textures (e.g. id Tech 5 VT physical caches and multi-mip page tables) are updated in place by the CPU.
++      // Track Level 0 in 2D block tiles with XXH3 and upload only dirty horizontal tile runs; for multi-mip linear
++      // textures, hash the mip chain separately in textura.huella_cruda and only re-upload mips when they change.
+       const ImagenDk& img_bandas = textura.imagen;
+       const uint32_t tile_by = 32;
+       const uint32_t tile_bx = bloques_x >= 64 ? (tf.bloque > 1 ? 32u : 64u) : bloques_x;
+-      const bool por_bandas = !mosaico && !cubo && img_bandas.niveles == 1 && leer_base && base_ox == 0 &&
++      const bool por_bandas = !mosaico && !cubo && !volumen && capas == 1 && leer_base && base_ox == 0 &&
+                               base_oy == 0 && bloques_y >= tile_by * 2;
+       if (por_bandas) {
+         const uint8_t* const crudo_base = memoria_->TranslatePhysical(uint32_t(dir_base));
++        const bool con_mips = img_bandas.niveles > 1 && extension_mips > 0;
++        const uint8_t* const crudo_mips = con_mips ? memoria_->TranslatePhysical(uint32_t(dir_mips)) : nullptr;
++        const uint64_t huella_mips = crudo_mips ? XXH3_64bits(crudo_mips, extension_mips) : 0;
+         const uint64_t fila_guest = uint64_t(std::max(pitch_bloques, bloques_x)) * tf.bytes;
+         const uint32_t n_cols = (bloques_x + tile_bx - 1) / tile_bx;
+         const uint32_t n_filas = (bloques_y + tile_by - 1) / tile_by;
+         const uint32_t n_tiles = n_cols * n_filas;
+-        const uint32_t min_intervalo = extension >= (8u * 1024u * 1024u) ? 6u
+-                                     : (extension >= (2u * 1024u * 1024u) ? 4u : 1u);
++        const uint32_t min_intervalo = con_mips ? 2u
++                                     : (extension >= (8u * 1024u * 1024u) ? 6u
++                                        : (extension >= (2u * 1024u * 1024u) ? 4u : 1u));
+         auto hash_tile = [&](uint32_t tx, uint32_t ty) -> uint64_t {
+           const uint32_t x0 = tx * tile_bx;
+           const uint32_t x1 = std::min(x0 + tile_bx, bloques_x);
+@@ -981,8 +986,9 @@
+           fotograma_huellas_ = fotograma_;
+           bytes_huella_fotograma_ = 0;
+         }
+-        bytes_huella_fotograma_ += extension;
+-        bytes_huella_ += extension;
++        const uint64_t bytes_hash = extension + (crudo_mips ? extension_mips : 0u);
++        bytes_huella_fotograma_ += bytes_hash;
++        bytes_huella_ += bytes_hash;
+         if (textura.con_contenido && textura.banda_filas == tile_by && textura.banda_cols == tile_bx &&
+             textura.huellas_bandas.size() == n_tiles) {
+           std::vector<uint64_t> nuevas(n_tiles);
+@@ -999,7 +1005,8 @@
+               }
+             }
+           }
+-          if (!alguna) {
++          const bool mips_sucios = con_mips && huella_mips != textura.huella_cruda;
++          if (!alguna && !mips_sucios) {
+             return sin_cambios();
+           }
+           struct Tramo {
+@@ -1033,6 +1040,23 @@
+               total_subida = (total_subida + bh + 255) & ~size_t(255);
+             }
+           }
++          std::array<size_t, 16> offset_mip{};
++          std::array<size_t, 16> bytes_mip_guest{};
++          std::array<uint32_t, 16> bx_mip_host{};
++          std::array<uint32_t, 16> by_mip_host{};
++          if (mips_sucios) {
++            for (uint32_t n = 1; n < img_bandas.niveles; ++n) {
++              const uint32_t bx_h = (std::max(img_bandas.ancho >> n, 1u) + tf.bloque - 1) / tf.bloque;
++              const uint32_t by_h = (std::max(img_bandas.alto >> n, 1u) + tf.bloque - 1) / tf.bloque;
++              const size_t bg = size_t(bx_h) * by_h * tf.bytes;
++              const size_t bh = expandir_565 ? bg * 4 : bg;
++              offset_mip[n] = total_subida;
++              bytes_mip_guest[n] = bg;
++              bx_mip_host[n] = bx_h;
++              by_mip_host[n] = by_h;
++              total_subida = (total_subida + bh + 255) & ~size_t(255);
++            }
++          }
+           const deko::Subida subida = Reservar(uint32_t(total_subida), 256);
+           if (!subida) {
+             Avisar(13, "textura mayor que el anillo de subida");
+@@ -1092,7 +1116,54 @@
+             const DkImageRect rect = {x_tex, y_tex, 0, w_tex, h_tex, 1};
+             dkCmdBufCopyBufferToImage(previos, &origen, &vista, &rect, 0);
+           }
++          if (mips_sucios) {
++            for (uint32_t n = 1; n < img_bandas.niveles; ++n) {
++              const uint32_t s = nivel_empaquetado == 0 ? 0 : std::min(n, nivel_empaquetado);
++              uint32_t ox = 0;
++              uint32_t oy = 0;
++              if (n >= nivel_empaquetado) {
++                DesplazamientoEmpaquetado(ancho, alto, tf.bloque, n, ox, oy);
++              }
++              const uint32_t bx_invitado = (std::max(ancho >> n, 1u) + tf.bloque - 1) / tf.bloque;
++              const uint32_t by_invitado = (std::max(alto >> n, 1u) + tf.bloque - 1) / tf.bloque;
++              const uint32_t bx_h = bx_mip_host[n];
++              const uint32_t by_h = by_mip_host[n];
++              temporal_.assign(bytes_mip_guest[n], 0);
++              if (!LeerNivel(dir_mips + regiones[s].desplazamiento, mosaico, regiones[s].pitch_bloques,
++                             regiones[s].fila_bytes, tf, ox, oy, std::min(bx_invitado, bx_h),
++                             std::min(by_invitado, by_h), bx_h, temporal_.data())) {
++                Avisar(39, "nivel de mip fuera de la memoria: se queda a cero");
++                break;
++              }
++              if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
++                CambiarOrdenBytes(temporal_.data(), bytes_mip_guest[n], tf.unidad_orden, orden);
++              }
++              if (expandir_565) {
++                const uint16_t* const src = reinterpret_cast<const uint16_t*>(temporal_.data());
++                uint16_t* const dst = reinterpret_cast<uint16_t*>(subida.cpu + offset_mip[n]);
++                const size_t n_texels = bytes_mip_guest[n] / 2;
++                for (size_t i = 0; i < n_texels; ++i) {
++                  const uint16_t p = src[i];
++                  dst[i * 4 + 0] = kLut5[p & 0x1Fu];
++                  dst[i * 4 + 1] = kLut6[(p >> 5) & 0x3Fu];
++                  dst[i * 4 + 2] = kLut5[(p >> 11) & 0x1Fu];
++                  dst[i * 4 + 3] = 65535u;
++                }
++              } else {
++                std::memcpy(subida.cpu + offset_mip[n], temporal_.data(), bytes_mip_guest[n]);
++              }
++              DkImageView vista_mip;
++              dkImageViewDefaults(&vista_mip, &img_bandas.imagen);
++              vista_mip.mipLevelOffset = uint8_t(n);
++              const uint32_t fila = bx_h * bytes_host;
++              const DkCopyBuf origen = {subida.gpu + offset_mip[n], fila, fila * by_h};
++              const DkImageRect rect = {0, 0, 0, std::max(img_bandas.ancho >> n, 1u),
++                                        std::max(img_bandas.alto >> n, 1u), 1};
++              dkCmdBufCopyBufferToImage(previos, &origen, &vista_mip, &rect, 0);
++            }
++          }
+           textura.huellas_bandas = std::move(nuevas);
++          if (con_mips) textura.huella_cruda = huella_mips;
+           textura.intervalo = min_intervalo;
+           textura.siguiente = fotograma_ + min_intervalo;
+           ++texturas_subidas_;
+@@ -1107,6 +1178,7 @@
+             textura.huellas_bandas[ty * n_cols + tx] = hash_tile(tx, ty);
+           }
+         }
++        if (con_mips) textura.huella_cruda = huella_mips;
+         if (min_intervalo > 1) {
+           textura.intervalo = min_intervalo;
+           textura.siguiente = fotograma_ + 1 + ((clave >> 4) & 1);
+@@ -1325,7 +1397,7 @@
+     dkCmdBufCopyBufferToImage(previos, &origen, &vista, &rect, 0);
+   }
+   textura.con_contenido = true;
+-  const uint32_t min_subida = (!mosaico && img.niveles > 1 && bytes_subida >= (2u * 1024u * 1024u)) ? 4u : 1u;
++  const uint32_t min_subida = (!mosaico && img.niveles > 1 && bytes_subida >= (2u * 1024u * 1024u)) ? 2u : 1u;
+   textura.intervalo = min_subida;
+   textura.siguiente = fotograma_ + min_subida;
+   ++texturas_subidas_;

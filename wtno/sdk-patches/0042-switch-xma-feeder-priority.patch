@@ -1,0 +1,30 @@
+diff --git a/src/audio/xma_decoder.cpp b/src/audio/xma_decoder.cpp
+--- a/src/audio/xma_decoder.cpp
++++ b/src/audio/xma_decoder.cpp
+@@ -26,6 +26,10 @@
+ #include <atomic>
+ #include <chrono>
+ 
++#if defined(__SWITCH__)
++#include <switch.h>
++#endif
++
+ extern "C" {
+ #include "libavutil/cpu.h"
+ #include "libavutil/log.h"
+@@ -488,6 +492,15 @@
+ 
+ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
+   SCOPE_profile_cpu_f("apu");
++#if defined(__SWITCH__)
++  // Boost the guest XMA feeder thread once above normal game workers (0x3B) so 100% CPU load
++  // does not starve context kicks/locks (prevents "sin entrada" audio dropouts).
++  thread_local bool xma_feeder_boosted = false;
++  if (!xma_feeder_boosted) {
++    xma_feeder_boosted = true;
++    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2E);
++  }
++#endif
+ 
+   uint32_t r = (addr & 0xFFFF) / 4;
+   value = rex::byte_swap(value);
