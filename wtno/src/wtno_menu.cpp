@@ -31,14 +31,14 @@
 #include <switch.h>
 #endif
 
-// Performance preset: 0 = Custom, 1 = Xbox 360 (Stock), 2 = Balanced (default), 3 = Performance, 4 = Ultra Perf.
-REXCVAR_DEFINE_INT32(wtno_preset, 2, "WTNO", "Graphics preset (0=custom, 1=stock, 2=balanced, 3=perf, 4=ultra)")
+// Performance preset: 0 = Custom, 1 = Xbox 360 (Stock, default), 2 = Balanced, 3 = Performance, 4 = Ultra Perf.
+REXCVAR_DEFINE_INT32(wtno_preset, 1, "WTNO", "Graphics preset (0=custom, 1=stock, 2=balanced, 3=perf, 4=ultra)")
     .range(0, 4);
 
 // Renderer output & post-process options.
 REXCVAR_DEFINE_BOOL(wtno_fxaa, false, "WTNO", "FXAA in the output pass (options menu)");
-REXCVAR_DEFINE_BOOL(wtno_grano_pelicula, false, "WTNO", "Film grain in the composite pass (options menu)");
-REXCVAR_DEFINE_BOOL(wtno_luz_volumetrica, false, "WTNO", "Volumetric light shafts (deko3d hook, options menu)");
+REXCVAR_DEFINE_BOOL(wtno_grano_pelicula, true, "WTNO", "Film grain in the composite pass (options menu)");
+REXCVAR_DEFINE_BOOL(wtno_luz_volumetrica, true, "WTNO", "Volumetric light shafts (deko3d hook, options menu)");
 REXCVAR_DEFINE_INT32(wtno_brillo, 0, "WTNO", "Brightness in the output pass, -5 to +5 (options menu)").range(-5, 5);
 REXCVAR_DEFINE_INT32(wtno_gamma, 100, "WTNO", "Gamma in the output pass in hundredths, 80 to 120 (options menu)")
     .range(80, 120);
@@ -52,9 +52,9 @@ REXCVAR_DEFINE_BOOL(wtno_particulas, true, "WTNO", "Particles (r_skipParticles)"
 REXCVAR_DEFINE_BOOL(wtno_decals, true, "WTNO", "Decals (r_skipDecals)");
 REXCVAR_DEFINE_BOOL(wtno_niebla, true, "WTNO", "Fog (r_skipFog)");
 REXCVAR_DEFINE_BOOL(wtno_destellos, true, "WTNO", "Lens flares and glare (r_skipFlares / Glare)");
-REXCVAR_DEFINE_BOOL(wtno_distorsion, false, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
+REXCVAR_DEFINE_BOOL(wtno_distorsion, true, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
 REXCVAR_DEFINE_BOOL(wtno_detalle, true, "WTNO", "Detail meshes (r_skipDetail)");
-REXCVAR_DEFINE_BOOL(wtno_tela, false, "WTNO", "Cloth simulation (r_skipCloth)");
+REXCVAR_DEFINE_BOOL(wtno_tela, true, "WTNO", "Cloth simulation (r_skipCloth)");
 
 REXCVAR_DECLARE(int32_t, wtno_gpu_portatil_mhz);        // wtno_app.h
 REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);    // sdk/src/x360/deko/texturas.cpp
@@ -425,8 +425,8 @@ void SincronizarInvitado(rex::memory::Memory* mem) {
   // Refresh on change and periodically (every 60 swaps) so level loads cannot reset our flags.
   if (!sucio && (contador++ % 60u) != 0u) return;
 
-  // Skip redundant GPU occlusion queries/surfaces while keeping all CPU frustum culling active.
-  EscribirCVar(mem, 0x834B6EA0u, 1);  // r_skipOcclusionSurfaces
+  // Skip GPU occlusion query culling checks while keeping the depth prepass (r_skipOcclusionSurfaces=0)
+  // and all CPU frustum culling active.
   EscribirCVar(mem, 0x834B70D0u, 1);  // r_skipNodeGPUCulling
   EscribirCVar(mem, 0x834B7170u, 1);  // r_skipAreaGPUCulling
   EscribirCVar(mem, 0x834B7210u, 1);  // r_skipModelGPUCulling
