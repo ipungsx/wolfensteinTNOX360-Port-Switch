@@ -81,7 +81,7 @@ class WtnoApp : public rex::ReXApp {
     DefaultFlag("nfsmw_nativo_leer_resueltas_min_texels", "20480");
     DefaultFlag("nfsmw_nativo_leer_resueltas_texels", "20480");
     // Linear VT physical caches use 2D dirty-tile hashing in texturas.cpp; tiled static textures keep sampled hashing.
-    DefaultFlag("nfsmw_nativo_huellas_kb_fotograma", "0");
+    DefaultFlag("nfsmw_nativo_huellas_kb_fotograma", "4096");
     DefaultFlag("nfsmw_dk_subida_mb", "48");
     DefaultFlag("audio_switch_tramas_en_cola", "16");
 #else

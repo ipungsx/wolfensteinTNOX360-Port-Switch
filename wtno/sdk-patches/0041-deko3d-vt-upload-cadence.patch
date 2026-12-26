@@ -1,0 +1,26 @@
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -959,8 +959,8 @@
+         const uint32_t n_cols = (bloques_x + tile_bx - 1) / tile_bx;
+         const uint32_t n_filas = (bloques_y + tile_by - 1) / tile_by;
+         const uint32_t n_tiles = n_cols * n_filas;
+-        const uint32_t min_intervalo = extension >= (8u * 1024u * 1024u) ? 3u
+-                                     : (extension >= (2u * 1024u * 1024u) ? 2u : 1u);
++        const uint32_t min_intervalo = extension >= (8u * 1024u * 1024u) ? 6u
++                                     : (extension >= (2u * 1024u * 1024u) ? 4u : 1u);
+         auto hash_tile = [&](uint32_t tx, uint32_t ty) -> uint64_t {
+           const uint32_t x0 = tx * tile_bx;
+           const uint32_t x1 = std::min(x0 + tile_bx, bloques_x);
+@@ -1325,8 +1325,9 @@
+     dkCmdBufCopyBufferToImage(previos, &origen, &vista, &rect, 0);
+   }
+   textura.con_contenido = true;
+-  textura.intervalo = 1;
+-  textura.siguiente = fotograma_ + 1;
++  const uint32_t min_subida = (!mosaico && img.niveles > 1 && bytes_subida >= (2u * 1024u * 1024u)) ? 4u : 1u;
++  textura.intervalo = min_subida;
++  textura.siguiente = fotograma_ + min_subida;
+   ++texturas_subidas_;
+   bytes_subidos_ += bytes_subida;
+   return listo();

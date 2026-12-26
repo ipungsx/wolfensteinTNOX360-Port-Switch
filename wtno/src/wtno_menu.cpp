@@ -55,6 +55,8 @@ REXCVAR_DEFINE_BOOL(wtno_destellos, true, "WTNO", "Lens flares and glare (r_skip
 REXCVAR_DEFINE_BOOL(wtno_distorsion, true, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
 REXCVAR_DEFINE_BOOL(wtno_detalle, true, "WTNO", "Detail meshes (r_skipDetail)");
 REXCVAR_DEFINE_BOOL(wtno_tela, true, "WTNO", "Cloth simulation (r_skipCloth)");
+REXCVAR_DEFINE_INT32(wtno_job_threads, 3, "WTNO", "Engine job worker threads: 0=stock(6), 2-4 tuned for Switch 3 cores")
+    .range(0, 4);
 
 REXCVAR_DECLARE(int32_t, wtno_gpu_portatil_mhz);        // wtno_app.h
 REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);    // sdk/src/x360/deko/texturas.cpp
@@ -165,6 +167,15 @@ std::vector<Fila>& Filas() {
                    REXCVAR_SET(wtno_gpu_portatil_mhz, kMhz[i]);
                  },
                  true, false});
+
+    f.push_back({"CPU JOB THREADS", "wtno_job_threads", {"STOCK (6)", "2", "3", "4"}, {"0", "2", "3", "4"},
+                 [] { return Cercano({0, 2, 3, 4}, REXCVAR_GET(wtno_job_threads)); },
+                 [](size_t i) {
+                   static constexpr int32_t kHilos[] = {0, 2, 3, 4};
+                   REXCVAR_SET(wtno_job_threads, kHilos[i]);
+                   MarcarSucio();
+                 },
+                 false, false});
 
     f.push_back({"TEXTURE FILTERING", "nfsmw_nativo_anisotropico", {"TRILINEAR", "2x", "4x", "8x", "16x"},
                  {"0", "2", "4", "8", "16"},
@@ -446,6 +457,9 @@ void SincronizarInvitado(rex::memory::Memory* mem) {
   EscribirCVar(mem, 0x834B6E00u, REXCVAR_GET(wtno_distorsion) ? 0 : 1);            // r_skipDistortionSurfaces
   EscribirCVar(mem, 0x83498510u, REXCVAR_GET(wtno_detalle) ? 0 : 1);               // r_skipDetail
   EscribirCVar(mem, 0x83498270u, REXCVAR_GET(wtno_tela) ? 0 : 1);                  // r_skipCloth
+  if (const int32_t hilos = REXCVAR_GET(wtno_job_threads); hilos > 0) {
+    EscribirCVar(mem, 0x835161B8u, hilos);                                         // jobs_numThreads
+  }
 }
 
 void MostrarAviso(std::vector<std::string> lineas, uint32_t segundos) {
