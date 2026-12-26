@@ -31,36 +31,29 @@
 #include <switch.h>
 #endif
 
-// Performance preset: 0 = Custom, 1 = Quality, 2 = Balanced (default), 3 = Performance, 4 = Ultra Perf.
-REXCVAR_DEFINE_INT32(wtno_preset, 2, "WTNO", "Graphics preset (0=custom, 1=quality, 2=balanced, 3=perf, 4=ultra)")
+// Performance preset: 0 = Custom, 1 = Xbox 360 (Stock), 2 = Balanced (default), 3 = Performance, 4 = Ultra Perf.
+REXCVAR_DEFINE_INT32(wtno_preset, 2, "WTNO", "Graphics preset (0=custom, 1=stock, 2=balanced, 3=perf, 4=ultra)")
     .range(0, 4);
 
 // Renderer output & post-process options.
 REXCVAR_DEFINE_BOOL(wtno_fxaa, false, "WTNO", "FXAA in the output pass (options menu)");
 REXCVAR_DEFINE_BOOL(wtno_grano_pelicula, false, "WTNO", "Film grain in the composite pass (options menu)");
-REXCVAR_DEFINE_BOOL(wtno_luz_volumetrica, false, "WTNO", "Volumetric light shafts / god rays (options menu)");
+REXCVAR_DEFINE_BOOL(wtno_luz_volumetrica, false, "WTNO", "Volumetric light shafts (deko3d hook, options menu)");
 REXCVAR_DEFINE_INT32(wtno_brillo, 0, "WTNO", "Brightness in the output pass, -5 to +5 (options menu)").range(-5, 5);
 REXCVAR_DEFINE_INT32(wtno_gamma, 100, "WTNO", "Gamma in the output pass in hundredths, 80 to 120 (options menu)")
     .range(80, 120);
 
-// Live id Tech 5 engine graphics options (written directly to guest idCVar::integerValue at +0x20).
+// Live id Tech 5 engine graphics options (ONLY CVars that default to enabled=0 on Xbox 360; written to +0x20).
 REXCVAR_DEFINE_BOOL(wtno_sombras, true, "WTNO", "Dynamic shadows (r_skipShadows)");
-REXCVAR_DEFINE_BOOL(wtno_autosombras, false, "WTNO", "Self shadows (r_skipSelfShadows)");
 REXCVAR_DEFINE_BOOL(wtno_sombras_tenues, true, "WTNO", "Dim shadows (r_skipDimShadows)");
-REXCVAR_DEFINE_BOOL(wtno_ao, false, "WTNO", "Ambient occlusion (r_skipAmbientOcclusion)");
 REXCVAR_DEFINE_BOOL(wtno_iluminacion_dinamica, true, "WTNO", "Dynamic lighting (r_skipDynamicLighting)");
 REXCVAR_DEFINE_BOOL(wtno_luces_mezcla, true, "WTNO", "Blend lights (r_skipBlendLights)");
-REXCVAR_DEFINE_BOOL(wtno_posproceso_hq, false, "WTNO", "High-quality post-processing (r_postProcessHQ)");
-REXCVAR_DEFINE_INT32(wtno_dof, 0, "WTNO", "Depth of field mode: 0=off, 1=low, 2=high (r_postProcessDofMode)")
-    .range(0, 2);
-REXCVAR_DEFINE_BOOL(wtno_sss, false, "WTNO", "Subsurface scattering (r_skipSubSurfaceScattering)");
 REXCVAR_DEFINE_BOOL(wtno_particulas, true, "WTNO", "Particles (r_skipParticles)");
 REXCVAR_DEFINE_BOOL(wtno_decals, true, "WTNO", "Decals (r_skipDecals)");
-REXCVAR_DEFINE_BOOL(wtno_niebla, true, "WTNO", "Fog and dust (r_skipFog / r_skipDust)");
+REXCVAR_DEFINE_BOOL(wtno_niebla, true, "WTNO", "Fog (r_skipFog)");
 REXCVAR_DEFINE_BOOL(wtno_destellos, true, "WTNO", "Lens flares and glare (r_skipFlares / Glare)");
 REXCVAR_DEFINE_BOOL(wtno_distorsion, false, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
 REXCVAR_DEFINE_BOOL(wtno_detalle, true, "WTNO", "Detail meshes (r_skipDetail)");
-REXCVAR_DEFINE_BOOL(wtno_vegetacion, true, "WTNO", "Foliage (r_skipFoliage)");
 REXCVAR_DEFINE_BOOL(wtno_tela, false, "WTNO", "Cloth simulation (r_skipCloth)");
 
 REXCVAR_DECLARE(int32_t, wtno_gpu_portatil_mhz);        // wtno_app.h
@@ -99,29 +92,23 @@ void MarcarSucio() { g_invitado_sucio.store(true, std::memory_order_release); }
 
 void AplicarPreset(int32_t preset) {
   if (preset <= 0 || preset > 4) return;
-  // 1=Quality, 2=Balanced, 3=Performance, 4=Ultra Perf
-  const bool q = (preset == 1);
+  // 1=Xbox 360 Stock, 2=Balanced, 3=Performance, 4=Ultra Perf
+  const bool s = (preset == 1);
   const bool b = (preset <= 2);
   const bool p = (preset <= 3);
   REXCVAR_SET(wtno_sombras, p);
-  REXCVAR_SET(wtno_autosombras, q);
   REXCVAR_SET(wtno_sombras_tenues, b);
-  REXCVAR_SET(wtno_ao, q);
   REXCVAR_SET(wtno_iluminacion_dinamica, true);
   REXCVAR_SET(wtno_luces_mezcla, p);
-  REXCVAR_SET(wtno_luz_volumetrica, q);
-  REXCVAR_SET(wtno_posproceso_hq, q);
-  REXCVAR_SET(wtno_dof, q ? 2 : 0);
-  REXCVAR_SET(wtno_sss, q);
+  REXCVAR_SET(wtno_luz_volumetrica, s);
   REXCVAR_SET(wtno_particulas, p);
   REXCVAR_SET(wtno_decals, p);
   REXCVAR_SET(wtno_niebla, b);
   REXCVAR_SET(wtno_destellos, b);
-  REXCVAR_SET(wtno_distorsion, q);
+  REXCVAR_SET(wtno_distorsion, s);
   REXCVAR_SET(wtno_detalle, b);
-  REXCVAR_SET(wtno_vegetacion, p);
-  REXCVAR_SET(wtno_tela, q);
-  REXCVAR_SET(wtno_grano_pelicula, q);
+  REXCVAR_SET(wtno_tela, s);
+  REXCVAR_SET(wtno_grano_pelicula, s);
   REXCVAR_SET(wtno_fxaa, false);
   MarcarSucio();
 }
@@ -161,7 +148,7 @@ std::vector<Fila>& Filas() {
                    false, parte_preset});
     };
 
-    f.push_back({"PRESET", "wtno_preset", {"CUSTOM", "QUALITY", "BALANCED", "PERFORMANCE", "ULTRA PERF"},
+    f.push_back({"PRESET", "wtno_preset", {"CUSTOM", "XBOX 360", "BALANCED", "PERFORMANCE", "ULTRA PERF"},
                  {"0", "1", "2", "3", "4"},
                  [] { return size_t(std::clamp(REXCVAR_GET(wtno_preset), 0, 4)); },
                  [](size_t i) {
@@ -191,36 +178,19 @@ std::vector<Fila>& Filas() {
                  [](bool v) { REXCVAR_SET(wtno_fxaa, v); });
     agregar_bool("SHADOWS", "wtno_sombras", [] { return REXCVAR_GET(wtno_sombras); },
                  [](bool v) { REXCVAR_SET(wtno_sombras, v); });
-    agregar_bool("SELF SHADOWS", "wtno_autosombras", [] { return REXCVAR_GET(wtno_autosombras); },
-                 [](bool v) { REXCVAR_SET(wtno_autosombras, v); });
     agregar_bool("DIM SHADOWS", "wtno_sombras_tenues", [] { return REXCVAR_GET(wtno_sombras_tenues); },
                  [](bool v) { REXCVAR_SET(wtno_sombras_tenues, v); });
-    agregar_bool("AMBIENT OCCLUSION", "wtno_ao", [] { return REXCVAR_GET(wtno_ao); },
-                 [](bool v) { REXCVAR_SET(wtno_ao, v); });
     agregar_bool("DYNAMIC LIGHTING", "wtno_iluminacion_dinamica", [] { return REXCVAR_GET(wtno_iluminacion_dinamica); },
                  [](bool v) { REXCVAR_SET(wtno_iluminacion_dinamica, v); });
     agregar_bool("BLEND LIGHTS", "wtno_luces_mezcla", [] { return REXCVAR_GET(wtno_luces_mezcla); },
                  [](bool v) { REXCVAR_SET(wtno_luces_mezcla, v); });
     agregar_bool("VOLUMETRIC LIGHT", "wtno_luz_volumetrica", [] { return REXCVAR_GET(wtno_luz_volumetrica); },
                  [](bool v) { REXCVAR_SET(wtno_luz_volumetrica, v); });
-    agregar_bool("POST-PROCESS HQ", "wtno_posproceso_hq", [] { return REXCVAR_GET(wtno_posproceso_hq); },
-                 [](bool v) { REXCVAR_SET(wtno_posproceso_hq, v); });
-
-    f.push_back({"DEPTH OF FIELD", "wtno_dof", {"OFF", "LOW", "HIGH"}, {"0", "1", "2"},
-                 [] { return size_t(std::clamp(REXCVAR_GET(wtno_dof), 0, 2)); },
-                 [](size_t i) {
-                   REXCVAR_SET(wtno_dof, int32_t(i));
-                   MarcarSucio();
-                 },
-                 false, true});
-
-    agregar_bool("SUBSURFACE SCATTER", "wtno_sss", [] { return REXCVAR_GET(wtno_sss); },
-                 [](bool v) { REXCVAR_SET(wtno_sss, v); });
     agregar_bool("PARTICLES", "wtno_particulas", [] { return REXCVAR_GET(wtno_particulas); },
                  [](bool v) { REXCVAR_SET(wtno_particulas, v); });
     agregar_bool("DECALS", "wtno_decals", [] { return REXCVAR_GET(wtno_decals); },
                  [](bool v) { REXCVAR_SET(wtno_decals, v); });
-    agregar_bool("FOG & DUST", "wtno_niebla", [] { return REXCVAR_GET(wtno_niebla); },
+    agregar_bool("FOG", "wtno_niebla", [] { return REXCVAR_GET(wtno_niebla); },
                  [](bool v) { REXCVAR_SET(wtno_niebla, v); });
     agregar_bool("FLARES & GLARE", "wtno_destellos", [] { return REXCVAR_GET(wtno_destellos); },
                  [](bool v) { REXCVAR_SET(wtno_destellos, v); });
@@ -228,8 +198,6 @@ std::vector<Fila>& Filas() {
                  [](bool v) { REXCVAR_SET(wtno_distorsion, v); });
     agregar_bool("DETAIL MESHES", "wtno_detalle", [] { return REXCVAR_GET(wtno_detalle); },
                  [](bool v) { REXCVAR_SET(wtno_detalle, v); });
-    agregar_bool("FOLIAGE", "wtno_vegetacion", [] { return REXCVAR_GET(wtno_vegetacion); },
-                 [](bool v) { REXCVAR_SET(wtno_vegetacion, v); });
     agregar_bool("CLOTH PHYSICS", "wtno_tela", [] { return REXCVAR_GET(wtno_tela); },
                  [](bool v) { REXCVAR_SET(wtno_tela, v); });
     agregar_bool("FILM GRAIN", "wtno_grano_pelicula", [] { return REXCVAR_GET(wtno_grano_pelicula); },
@@ -395,7 +363,7 @@ bool Filtro(size_t ranura, uint64_t botones) {
       } else {
         f.aplicar(nuevo);
         if (f.parte_preset && REXCVAR_GET(wtno_preset) != 0) {
-          REXCVAR_SET(wtno_preset, 0);  // switched to CUSTOM when editing an individual graphics row
+          REXCVAR_SET(wtno_preset, 0);
         }
       }
       REXLOG_INFO("wtno: opcion {} = {}", f.nombre, f.textos[nuevo]);
@@ -439,10 +407,10 @@ void CargarOpciones() {
   if (!std::filesystem::exists(Fichero(), ec)) return;
   rex::cvar::LoadConfig(Fichero());
   MarcarSucio();
-  REXLOG_INFO("wtno: opciones de {} (preset {}, GPU {} MHz, aniso {}, FXAA {}, sombras {}, AO {}, audio_q {})",
+  REXLOG_INFO("wtno: opciones de {} (preset {}, GPU {} MHz, aniso {}, FXAA {}, sombras {}, audio_q {})",
               Fichero().string(), REXCVAR_GET(wtno_preset), REXCVAR_GET(wtno_gpu_portatil_mhz),
               REXCVAR_GET(nfsmw_nativo_anisotropico), REXCVAR_GET(wtno_fxaa), REXCVAR_GET(wtno_sombras),
-              REXCVAR_GET(wtno_ao), REXCVAR_GET(audio_switch_tramas_en_cola));
+              REXCVAR_GET(audio_switch_tramas_en_cola));
 }
 
 void Instalar() {
@@ -458,35 +426,26 @@ void SincronizarInvitado(rex::memory::Memory* mem) {
   if (!sucio && (contador++ % 60u) != 0u) return;
 
   // Skip redundant GPU occlusion queries/surfaces while keeping all CPU frustum culling active.
-  // Prevents occlusion-query flickering and saves CPU time spent submitting occlusion bounding boxes.
   EscribirCVar(mem, 0x834B6EA0u, 1);  // r_skipOcclusionSurfaces
   EscribirCVar(mem, 0x834B70D0u, 1);  // r_skipNodeGPUCulling
   EscribirCVar(mem, 0x834B7170u, 1);  // r_skipAreaGPUCulling
   EscribirCVar(mem, 0x834B7210u, 1);  // r_skipModelGPUCulling
   EscribirCVar(mem, 0x834B72B0u, 1);  // r_skipLightGPUCulling
 
-  // Live graphics options from the menu.
+  // Live graphics options (only Xbox 360 stock-enabled passes; never enable unallocated PC-only passes).
   EscribirCVar(mem, 0x834B6950u, REXCVAR_GET(wtno_sombras) ? 0 : 1);               // r_skipShadows
-  EscribirCVar(mem, 0x834B6D10u, REXCVAR_GET(wtno_autosombras) ? 0 : 1);           // r_skipSelfShadows
   EscribirCVar(mem, 0x834B6CC0u, REXCVAR_GET(wtno_sombras_tenues) ? 0 : 1);        // r_skipDimShadows
-  EscribirCVar(mem, 0x834B6D60u, REXCVAR_GET(wtno_ao) ? 0 : 1);                    // r_skipAmbientOcclusion
   EscribirCVar(mem, 0x834BBCA0u, REXCVAR_GET(wtno_iluminacion_dinamica) ? 0 : 1);  // r_skipDynamicLighting
   EscribirCVar(mem, 0x834B7AD0u, REXCVAR_GET(wtno_luces_mezcla) ? 0 : 1);          // r_skipBlendLights
-  EscribirCVar(mem, 0x834B6F90u, REXCVAR_GET(wtno_luz_volumetrica) ? 0 : 1);       // r_skipGodRays
-  EscribirCVar(mem, 0x834B8840u, REXCVAR_GET(wtno_posproceso_hq) ? 1 : 0);         // r_postProcessHQ
-  EscribirCVar(mem, 0x834B8890u, REXCVAR_GET(wtno_dof));                           // r_postProcessDofMode
-  EscribirCVar(mem, 0x834B6B80u, REXCVAR_GET(wtno_sss) ? 0 : 1);                   // r_skipSubSurfaceScattering
   EscribirCVar(mem, 0x8349E130u, REXCVAR_GET(wtno_particulas) ? 0 : 1);            // r_skipParticles
   EscribirCVar(mem, 0x8349E3D0u, REXCVAR_GET(wtno_decals) ? 0 : 1);                // r_skipDecals
-  const int32_t skip_niebla = REXCVAR_GET(wtno_niebla) ? 0 : 1;
-  EscribirCVar(mem, 0x834B6F40u, skip_niebla);                                     // r_skipFog
+  EscribirCVar(mem, 0x834B6F40u, REXCVAR_GET(wtno_niebla) ? 0 : 1);                // r_skipFog
   EscribirCVar(mem, 0x834B6FE0u, REXCVAR_GET(wtno_destellos) ? 0 : 1);             // r_skipAdaptiveGlare
   EscribirCVar(mem, 0x834B97D0u, REXCVAR_GET(wtno_destellos) ? 0 : 1);             // r_skipEmissiveGlare
-  EscribirCVar(mem, 0x8318AE10u, REXCVAR_GET(wtno_destellos) ? 0 : 1);             // r_skipFlares
+  EscribirCVar(mem, 0x8349D4B0u, REXCVAR_GET(wtno_destellos) ? 0 : 1);             // r_skipFlares
   EscribirCVar(mem, 0x834B6E00u, REXCVAR_GET(wtno_distorsion) ? 0 : 1);            // r_skipDistortionSurfaces
   EscribirCVar(mem, 0x83498510u, REXCVAR_GET(wtno_detalle) ? 0 : 1);               // r_skipDetail
-  EscribirCVar(mem, 0x8349D610u, REXCVAR_GET(wtno_vegetacion) ? 0 : 1);            // r_skipFoliage
-  EscribirCVar(mem, 0x8318AC88u, REXCVAR_GET(wtno_tela) ? 0 : 1);                  // r_skipCloth
+  EscribirCVar(mem, 0x83498270u, REXCVAR_GET(wtno_tela) ? 0 : 1);                  // r_skipCloth
 }
 
 void MostrarAviso(std::vector<std::string> lineas, uint32_t segundos) {
