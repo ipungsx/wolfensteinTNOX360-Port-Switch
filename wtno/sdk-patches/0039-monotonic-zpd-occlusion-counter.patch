@@ -1,0 +1,37 @@
+diff --git a/include/rex/graphics/command_processor.h b/include/rex/graphics/command_processor.h
+index da8e432..ca2bcaf 100644
+--- a/include/rex/graphics/command_processor.h
++++ b/include/rex/graphics/command_processor.h
+@@ -244,6 +244,7 @@ class CommandProcessor {
+   std::vector<uint32_t> me_bin_;
+ 
+   uint32_t counter_ = 0;
++  uint32_t zpd_counter_ = 0;
+ 
+   uint32_t primary_buffer_ptr_ = 0;
+   uint32_t primary_buffer_size_ = 0;
+diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
+index f80e13a..8bb9df8 100644
+--- a/src/graphics/command_processor.cpp
++++ b/src/graphics/command_processor.cpp
+@@ -1334,8 +1334,18 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
+         pSampleCounts->ZFail_A == kQueryFinished || pSampleCounts->ZFail_B == kQueryFinished;
+     std::memset(pSampleCounts, 0, sizeof(xe_gpu_depth_sample_counts));
+     if (is_end_via_z_pass || is_end_via_z_fail) {
+-      pSampleCounts->ZPass_A = fake_sample_count;
+-      pSampleCounts->Total_A = fake_sample_count;
++      const uint32_t step = static_cast<uint32_t>(fake_sample_count);
++      if (step > 0) {
++        zpd_counter_ += step;
++        if (zpd_counter_ == kQueryFinished) {
++          zpd_counter_ += step;
++        }
++      }
++      pSampleCounts->ZPass_A = zpd_counter_;
++      pSampleCounts->Total_A = zpd_counter_;
++    } else {
++      pSampleCounts->ZPass_A = zpd_counter_;
++      pSampleCounts->Total_A = zpd_counter_;
+     }
+   }
+ 

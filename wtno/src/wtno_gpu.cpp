@@ -2219,11 +2219,10 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 #endif
 
   // EVENT_WRITE_ZPD, as the SDK's CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD: D3D marks the
-  // structure with 0xFFFFFEED on Issue(END). With wtno_oclusion_real the renderer counts on the GPU the samples drawn
-  // between begin and end (sdk-patches/0017, as ds3-nx); the game is answered at once, never kept waiting for the GPU,
-  // with the count the same structure got last time (a frame or two old; the fixed "visible" count the first time).
-  // The suspect for the black final fight (the room stops being drawn, a square around ghost Nicole stays): the game
-  // measures how much of her is on screen, and always "visible" would keep its hallucination at the maximum.
+  // structure with 0xFFFFFEED on Issue(END). Xenos writes a cumulative hardware Z-pass counter; id Tech 5
+  // issues sequential EVENT_WRITE_ZPD writes into a batch array and computes samples[i + 1] - samples[i],
+  // so writing a constant value makes every query evaluate to 0 and culls visible areas/models. Advancing
+  // zpd_counter_ monotonically satisfies both begin/end pairs and cumulative batch queries.
   void OcclusionQuery(uint32_t address) {
     if (!address) {
       return;
@@ -2237,6 +2236,8 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     const bool real = destinos_ && REXCVAR_GET(wtno_oclusion_real);
     if (real) PollQueries();
     if (!end_via_z_pass && !end_via_z_fail) {
+      counts->ZPass_A = zpd_counter_;
+      counts->Total_A = zpd_counter_;
       if (real) destinos_->EmpezarOclusion(query);
       return;
     }
@@ -2248,13 +2249,16 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       }
       if (const auto it = query_counts_.find(query); it != query_counts_.end()) n = it->second;
     }
-    counts->ZPass_A = n;
-    counts->Total_A = n;
-    // What the game is told: every 1000 ended queries, how many got a GPU count and a few of the answers.
+    if (n > 0) {
+      zpd_counter_ += n;
+      if (zpd_counter_ == kQueryFinished) zpd_counter_ += n;
+    }
+    counts->ZPass_A = zpd_counter_;
+    counts->Total_A = zpd_counter_;
     ++consultas_terminadas_;
     if (real && n != kFakeSampleCount) ++consultas_medidas_;
     if (respuestas_.size() < 12) respuestas_.push_back(n);
-    if (consultas_terminadas_ % 1000 == 0) {
+    if (consultas_terminadas_ % 50000 == 0) {
       std::string lista;
       for (uint32_t v : respuestas_) lista += fmt::format(" {}", v);
       REXLOG_INFO("[gpu] consultas de oclusion: {} terminadas, {} con cuenta de la GPU, {} pendientes; ultimas:{}",
@@ -2282,6 +2286,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   };
   std::deque<PendingQuery> pending_queries_;               // ended, the GPU has not counted them yet
   std::unordered_map<uint32_t, uint32_t> query_counts_;  // by structure: the last count the GPU gave
+  uint32_t zpd_counter_ = 0;
   uint64_t consultas_terminadas_ = 0, consultas_medidas_ = 0;  // the log's summary of what the game is told
   std::vector<uint32_t> respuestas_;
 
