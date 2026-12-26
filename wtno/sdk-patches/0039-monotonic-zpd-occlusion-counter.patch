@@ -11,12 +11,19 @@ index da8e432..ca2bcaf 100644
    uint32_t primary_buffer_ptr_ = 0;
    uint32_t primary_buffer_size_ = 0;
 diff --git a/src/graphics/command_processor.cpp b/src/graphics/command_processor.cpp
-index f80e13a..8bb9df8 100644
+index f80e13a..03ca7fc 100644
 --- a/src/graphics/command_processor.cpp
 +++ b/src/graphics/command_processor.cpp
-@@ -1334,8 +1334,18 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
+@@ -1332,11 +1332,25 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
+     // Older versions of D3D also checks for ZFail (4D5307D5).
+     bool is_end_via_z_fail =
          pSampleCounts->ZFail_A == kQueryFinished || pSampleCounts->ZFail_B == kQueryFinished;
-     std::memset(pSampleCounts, 0, sizeof(xe_gpu_depth_sample_counts));
+-    std::memset(pSampleCounts, 0, sizeof(xe_gpu_depth_sample_counts));
++    pSampleCounts->Total_B = 0;
++    pSampleCounts->ZFail_A = 0;
++    pSampleCounts->ZFail_B = 0;
++    pSampleCounts->ZPass_B = 0;
++    pSampleCounts->StencilFail_A = 0;
      if (is_end_via_z_pass || is_end_via_z_fail) {
 -      pSampleCounts->ZPass_A = fake_sample_count;
 -      pSampleCounts->Total_A = fake_sample_count;
@@ -27,11 +34,12 @@ index f80e13a..8bb9df8 100644
 +          zpd_counter_ += step;
 +        }
 +      }
-+      pSampleCounts->ZPass_A = zpd_counter_;
-+      pSampleCounts->Total_A = zpd_counter_;
-+    } else {
-+      pSampleCounts->ZPass_A = zpd_counter_;
-+      pSampleCounts->Total_A = zpd_counter_;
      }
++    pSampleCounts->Total_A = zpd_counter_;
++    std::atomic_thread_fence(std::memory_order_release);
++    pSampleCounts->ZPass_A = zpd_counter_;
++    std::atomic_thread_fence(std::memory_order_release);
++    pSampleCounts->StencilFail_B = 0;
    }
  
+   return true;

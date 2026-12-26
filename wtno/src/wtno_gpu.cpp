@@ -816,6 +816,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
             }
           }
           destinos_->Presentar(presenter_.get(), rex::x360::LeerTexturaSwap(registers_.data()), 1280, 720);
+          wtno::menu::SincronizarInvitado(memory_);
           if (REXCVAR_GET(switch_omitir_pedido)) {
             REXCVAR_SET(switch_omitir_pedido, false);
             skip_mode_ = ((skip_mode_ ? skip_mode_ : skip_resume_) + 1) % kSkipModes;
@@ -2231,13 +2232,22 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     auto* counts = memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(address);
     const bool end_via_z_pass = counts->ZPass_A == kQueryFinished || counts->ZPass_B == kQueryFinished;
     const bool end_via_z_fail = counts->ZFail_A == kQueryFinished || counts->ZFail_B == kQueryFinished;
-    std::memset(counts, 0, sizeof(*counts));
     const uint32_t query = address & ~UINT32_C(0x3F);
     const bool real = destinos_ && REXCVAR_GET(wtno_oclusion_real);
     if (real) PollQueries();
+    // Never zero ZPass_A/StencilFail_B before writing the final counter: the guest CPU spins on
+    // (ZPass_A == 0xFFFFFEED && StencilFail_B == 0xFFFFFEED) and would read 0 mid-update.
+    counts->Total_B = 0;
+    counts->ZFail_A = 0;
+    counts->ZFail_B = 0;
+    counts->ZPass_B = 0;
+    counts->StencilFail_A = 0;
     if (!end_via_z_pass && !end_via_z_fail) {
-      counts->ZPass_A = zpd_counter_;
       counts->Total_A = zpd_counter_;
+      std::atomic_thread_fence(std::memory_order_release);
+      counts->ZPass_A = zpd_counter_;
+      std::atomic_thread_fence(std::memory_order_release);
+      counts->StencilFail_B = 0;
       if (real) destinos_->EmpezarOclusion(query);
       return;
     }
@@ -2253,8 +2263,11 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       zpd_counter_ += n;
       if (zpd_counter_ == kQueryFinished) zpd_counter_ += n;
     }
-    counts->ZPass_A = zpd_counter_;
     counts->Total_A = zpd_counter_;
+    std::atomic_thread_fence(std::memory_order_release);
+    counts->ZPass_A = zpd_counter_;
+    std::atomic_thread_fence(std::memory_order_release);
+    counts->StencilFail_B = 0;
     ++consultas_terminadas_;
     if (real && n != kFakeSampleCount) ++consultas_medidas_;
     if (respuestas_.size() < 12) respuestas_.push_back(n);

@@ -10,6 +10,9 @@
 
 namespace rex {
 class Runtime;
+namespace memory {
+class Memory;
+}
 }
 
 namespace wtno::menu {
@@ -20,6 +23,9 @@ void CargarOpciones();
 
 // Puts the menu on the controller (the game sees the controller idle while it is open).
 void Instalar();
+
+// Syncs menu graphics CVars and disables redundant GPU occlusion passes in guest memory (live, called on swap).
+void SincronizarInvitado(rex::memory::Memory* mem);
 
 // Shows a temporary overlay banner for `segundos` without spawning a detached thread (libnx has no pthread_detach).
 void MostrarAviso(std::vector<std::string> lineas, uint32_t segundos);

@@ -83,6 +83,7 @@ class WtnoApp : public rex::ReXApp {
     // Linear VT physical caches use 2D dirty-tile hashing in texturas.cpp; tiled static textures keep sampled hashing.
     DefaultFlag("nfsmw_nativo_huellas_kb_fotograma", "0");
     DefaultFlag("nfsmw_dk_subida_mb", "48");
+    DefaultFlag("audio_switch_tramas_en_cola", "16");
 #else
     DefaultFlag("gpu_plugin", "xenos");
     DefaultFlag("gpu_allow_invalid_fetch_constants", "true");

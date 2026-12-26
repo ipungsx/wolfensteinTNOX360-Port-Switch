@@ -1,0 +1,20 @@
+diff --git a/src/audio/switch/switch_audio_system.cpp b/src/audio/switch/switch_audio_system.cpp
+index 6a9dc8d..1c2e9bc 100644
+--- a/src/audio/switch/switch_audio_system.cpp
++++ b/src/audio/switch/switch_audio_system.cpp
+@@ -87,7 +87,14 @@ SwitchAudioDriver::~SwitchAudioDriver() {
+ 
+ void SwitchAudioDriver::SubmitFrame(uint32_t frame_ptr) {
+   // Runs inside the guest callback while it holds the global critical region:
+-  // copy and return, never block on the device.
++  // copy and return, never block on the device. Boost the guest audio mixer
++  // thread once above normal guest workers (0x3B) so 100% CPU load does not
++  // starve audio frame submission.
++  thread_local bool prioridad_subida = false;
++  if (!prioridad_subida) {
++    prioridad_subida = true;
++    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2E);
++  }
+   const auto input_frame = memory_->TranslateVirtual<float*>(frame_ptr);
+   float* output_frame;
+   {
