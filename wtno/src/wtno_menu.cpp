@@ -74,9 +74,9 @@ REXCVAR_DEFINE_INT32(wtno_job_threads, 3, "WTNO", "Engine job worker threads: 0=
 REXCVAR_DECLARE(int32_t, wtno_gpu_portatil_mhz);        // wtno_app.h
 #if WTNO_DEKO3D
 REXCVAR_DECLARE(bool, wtno_oclusion_real);              // wtno_gpu.cpp
-#endif
 REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);    // sdk/src/x360/deko/texturas.cpp
 REXCVAR_DECLARE(bool, nfsmw_dk_compilar_en_fondo);      // sdk/src/x360/deko/dibujos.cpp
+#endif
 REXCVAR_DECLARE(int32_t, audio_switch_tramas_en_cola);  // sdk/src/audio/switch/switch_audio_system.cpp
 REXCVAR_DECLARE(double, input_vibracion_fuerza);        // sdk/src/input/switch/switch_input_driver.cpp
 REXCVAR_DECLARE(bool, switch_contador_fps);             // sdk/src/input/switch/switch_input_driver.cpp
@@ -252,6 +252,7 @@ std::vector<Fila>& Filas() {
                  },
                  false, false});
 
+#if WTNO_DEKO3D
     f.push_back({"SHADER COMPILE", "nfsmw_dk_compilar_en_fondo", {"IMMEDIATE", "BACKGROUND"}, {"false", "true"},
                  [] { return size_t(REXCVAR_GET(nfsmw_dk_compilar_en_fondo)); },
                  [](size_t i) {
@@ -266,6 +267,7 @@ std::vector<Fila>& Filas() {
                    rex::cvar::SetFlagByName("nfsmw_nativo_anisotropico", std::array{"0", "2", "4", "8", "16"}[i]);
                  },
                  true, false});
+#endif
 
     agregar_bool("ANTI-ALIASING", "wtno_fxaa", [] { return REXCVAR_GET(wtno_fxaa); },
                  [](bool v) { REXCVAR_SET(wtno_fxaa, v); });
@@ -385,7 +387,11 @@ void Pintar(Estado& e) {
   lineas.push_back("\x03 ! APPLIES AT NEXT START. DOCKED GPU: 768 MHZ");
   lineas.push_back("\x03 UP/DOWN: ROW  LEFT/RIGHT: CHANGE  A: SAVE  B: CLOSE");
   if (!e.aviso.empty()) lineas.push_back("\x02 " + e.aviso);
+#if WTNO_DEKO3D
   rex::ui::FijarSuperposicion(std::move(lineas));
+#else
+  (void)lineas;
+#endif
 }
 
 bool Guardar() {
@@ -437,7 +443,9 @@ bool Filtro(size_t ranura, uint64_t botones) {
   auto& filas = Filas();
   if (nuevos & kCerrar) {
     e.abierto = false;
+#if WTNO_DEKO3D
     rex::ui::FijarSuperposicion({});
+#endif
     REXLOG_INFO("wtno: menu de opciones cerrado");
     return true;
   }
@@ -575,7 +583,11 @@ void MostrarAviso(std::vector<std::string> lineas, uint32_t segundos) {
   if (e.abierto) return;
   e.aviso_fin = std::chrono::steady_clock::now() + std::chrono::seconds(segundos);
   e.aviso_activo.store(true, std::memory_order_release);
+#if WTNO_DEKO3D
   rex::ui::FijarSuperposicion(std::move(lineas));
+#else
+  (void)lineas;
+#endif
 }
 
 void ActualizarAviso() {
@@ -585,7 +597,9 @@ void ActualizarAviso() {
   if (!e.aviso_activo.load(std::memory_order_relaxed)) return;
   if (std::chrono::steady_clock::now() < e.aviso_fin) return;
   e.aviso_activo.store(false, std::memory_order_release);
+#if WTNO_DEKO3D
   if (!e.abierto) rex::ui::FijarSuperposicion({});
+#endif
 }
 
 rex::x360::RenderHooks& Hooks() {

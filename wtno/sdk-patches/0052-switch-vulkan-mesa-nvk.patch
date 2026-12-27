@@ -1,0 +1,236 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4cac0f5..bdf92b7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -38,9 +38,12 @@ option(REXGLUE_SWITCH_DEKO3D               "Switch: title-provided deko3d render
+ # D3D12: Windows only, ON by default.
+ # Vulkan: Cross-platform, ON by default on Linux, OFF by default on Windows.
+ if(REXGLUE_PLATFORM_SWITCH)
+-    # deko3d is the renderer; the title provides it. No desktop backend.
+     set(REXGLUE_USE_D3D12 OFF)
+-    set(REXGLUE_USE_VULKAN OFF)
++    if(REXGLUE_SWITCH_DEKO3D)
++        set(REXGLUE_USE_VULKAN OFF)
++    else()
++        option(REXGLUE_USE_VULKAN "Enable Vulkan graphics backend" ON)
++    endif()
+ elseif(WIN32)
+     option(REXGLUE_USE_D3D12  "Enable D3D12 graphics backend" ON)
+     option(REXGLUE_USE_VULKAN "Enable Vulkan graphics backend" OFF)
+diff --git a/cmake/rexglue_switch.cmake b/cmake/rexglue_switch.cmake
+index d653df2..d76d7bd 100644
+--- a/cmake/rexglue_switch.cmake
++++ b/cmake/rexglue_switch.cmake
+@@ -35,6 +35,25 @@ elseif(NOT EXISTS "${REXGLUE_SWITCH_NVK_SDK}/lib/libvulkan.a")
+     message(FATAL_ERROR
+         "REXGLUE_SWITCH_NVK_SDK must point at <mesa-...-horizon-sdk>/opt/devkitpro/portlibs/switch "
+         "(no lib/libvulkan.a under '${REXGLUE_SWITCH_NVK_SDK}')")
++else()
++    if(NOT TARGET rex::switch_gpu)
++        add_library(rexglue_switch_gpu INTERFACE)
++        add_library(rex::switch_gpu ALIAS rexglue_switch_gpu)
++        target_include_directories(rexglue_switch_gpu INTERFACE "${REXGLUE_SWITCH_NVK_SDK}/include")
++        target_link_directories(rexglue_switch_gpu INTERFACE
++            "${REXGLUE_SWITCH_NVK_SDK}/lib"
++            "${DEVKITPRO}/portlibs/switch/lib"
++            "${DEVKITPRO}/libnx/lib")
++        target_link_libraries(rexglue_switch_gpu INTERFACE
++            -Wl,--start-group
++            "${REXGLUE_SWITCH_NVK_SDK}/lib/libvulkan.a"
++            expat zstd z nx stdc++ m
++            -Wl,--end-group)
++        target_link_options(rexglue_switch_gpu INTERFACE
++            -Wl,-u,vk_icdGetInstanceProcAddr
++            -Wl,-u,vk_icdNegotiateLoaderICDInterfaceVersion
++            -pthread)
++    endif()
+ endif()
+ 
+ # Static NVK. Not find_package(Vulkan): the Mesa SDK's config requires libelf,
+diff --git a/include/rex/ui/vulkan/api.h b/include/rex/ui/vulkan/api.h
+index 246fe22..7845350 100644
+--- a/include/rex/ui/vulkan/api.h
++++ b/include/rex/ui/vulkan/api.h
+@@ -63,6 +63,15 @@
+ #endif
+ #endif
+ 
++#if REX_PLATFORM_SWITCH
++#ifndef VK_USE_PLATFORM_VI_NN
++#define VK_USE_PLATFORM_VI_NN
++#endif
++#ifndef VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL
++#define VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL 0
++#endif
++#endif
++
+ #include <vulkan/vulkan.h>
+ #include <vulkan/vulkan_hpp_macros.hpp>
+ #include <vulkan/vulkan_to_string.hpp>
+diff --git a/include/rex/ui/vulkan/functions/instance_nn_vi_surface.inc b/include/rex/ui/vulkan/functions/instance_nn_vi_surface.inc
+new file mode 100644
+index 0000000..a2a0f67
+--- /dev/null
++++ b/include/rex/ui/vulkan/functions/instance_nn_vi_surface.inc
+@@ -0,0 +1,2 @@
++// VK_NN_vi_surface functions used on Nintendo Switch (Mesa NVK).
++XE_UI_VULKAN_FUNCTION(vkCreateViSurfaceNN)
+diff --git a/include/rex/ui/vulkan/instance.h b/include/rex/ui/vulkan/instance.h
+index 4edde2b..cafe723 100644
+--- a/include/rex/ui/vulkan/instance.h
++++ b/include/rex/ui/vulkan/instance.h
+@@ -74,6 +74,10 @@ class VulkanInstance {
+     // VK_EXT_metal_surface (#217)
+ #ifdef VK_USE_PLATFORM_METAL_EXT
+ #include <rex/ui/vulkan/functions/instance_ext_metal_surface.inc>
++#endif
++    // VK_NN_vi_surface (#63)
++#ifdef VK_USE_PLATFORM_VI_NN
++#include <rex/ui/vulkan/functions/instance_nn_vi_surface.inc>
+ #endif
+     // VK_KHR_get_physical_device_properties2 (#60, promoted to 1.1)
+ #include <rex/ui/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc>
+@@ -105,6 +109,9 @@ class VulkanInstance {
+ #endif
+ #ifdef VK_USE_PLATFORM_METAL_EXT
+     bool ext_EXT_metal_surface = false;  // #217
++#endif
++#ifdef VK_USE_PLATFORM_VI_NN
++    bool ext_NN_vi_surface = false;  // #63
+ #endif
+     bool ext_1_1_KHR_get_physical_device_properties2 = false;  // #60
+     bool ext_EXT_debug_utils = false;                          // #129
+diff --git a/src/ui/vulkan/vulkan_instance.cpp b/src/ui/vulkan/vulkan_instance.cpp
+index 914b311..6a26ef9 100644
+--- a/src/ui/vulkan/vulkan_instance.cpp
++++ b/src/ui/vulkan/vulkan_instance.cpp
+@@ -27,6 +27,15 @@
+ 
+ REXCVAR_DEFINE_BOOL(vulkan_log_debug_messages, true, "UI/Vulkan", "Log Vulkan debug messages");
+ 
++#if REX_PLATFORM_SWITCH
++extern "C" {
++VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance,
++                                                               const char* pName);
++VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance instance,
++                                             const VkAllocationCallbacks* pAllocator);
++}
++#endif
++
+ namespace rex {
+ namespace ui {
+ namespace vulkan {
+@@ -74,6 +83,8 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+     }
+     return nullptr;
+   }
++#elif REX_PLATFORM_SWITCH
++  loader_loaded = true;
+ #else
+   loader_loaded = vulkan_instance->loader_.Load(platform::lib_names::kVulkanLoader);
+   if (!loader_loaded) {
+@@ -82,11 +93,16 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+   }
+ #endif
+ 
++#if REX_PLATFORM_SWITCH
++  ifn.vkGetInstanceProcAddr = &::vkGetInstanceProcAddr;
++  ifn.vkDestroyInstance = &::vkDestroyInstance;
++#else
+ #define XE_VULKAN_LOAD_LOADER_FUNCTION(name) \
+   functions_loaded &= (ifn.name = vulkan_instance->loader_.GetSymbol<PFN_##name>(#name)) != nullptr;
+   XE_VULKAN_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
+   XE_VULKAN_LOAD_LOADER_FUNCTION(vkDestroyInstance);
+ #undef XE_VULKAN_LOAD_LOADER_FUNCTION
++#endif
+   if (!functions_loaded) {
+     REXLOG_ERROR("Failed to get Vulkan loader function pointers");
+     return nullptr;
+@@ -164,6 +180,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+     // #217.
+     requested_extensions.emplace("VK_EXT_metal_surface",
+                                  &vulkan_instance->extensions_.ext_EXT_metal_surface);
++#endif
++#ifdef VK_USE_PLATFORM_VI_NN
++    // #63.
++    requested_extensions.emplace("VK_NN_vi_surface",
++                                 &vulkan_instance->extensions_.ext_NN_vi_surface);
+ #endif
+   }
+ 
+@@ -437,6 +458,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+   if (vulkan_instance->extensions_.ext_EXT_metal_surface) {
+ #include <rex/ui/vulkan/functions/instance_ext_metal_surface.inc>
+   }
++#endif
++#ifdef VK_USE_PLATFORM_VI_NN
++  if (vulkan_instance->extensions_.ext_NN_vi_surface) {
++#include <rex/ui/vulkan/functions/instance_nn_vi_surface.inc>
++  }
+ #endif
+   if (vulkan_instance->extensions_.ext_KHR_surface) {
+ #include <rex/ui/vulkan/functions/instance_khr_surface.inc>
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index 23645ef..4680208 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -45,6 +45,9 @@
+ #if REX_PLATFORM_MAC
+ #include <rex/ui/surface_mac.h>
+ #endif
++#if REX_PLATFORM_SWITCH
++#include <rex/ui/surface_switch.h>
++#endif
+ 
+ REXCVAR_DEFINE_BOOL(present_render_pass_clear, true, "UI/Presenter",
+                     "Clear render pass during presentation");
+@@ -445,6 +448,11 @@ Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+   if (instance_extensions.ext_EXT_metal_surface) {
+     type_flags |= Surface::kTypeFlag_CAMetalLayer;
+   }
++#endif
++#ifdef VK_USE_PLATFORM_VI_NN
++  if (instance_extensions.ext_NN_vi_surface) {
++    type_flags |= Surface::kTypeFlag_ViNWindow;
++  }
+ #endif
+   return type_flags;
+ }
+@@ -857,6 +865,18 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
+         vulkan_surface_create_result = ifn.vkCreateMetalSurfaceEXT(
+             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+       } break;
++#endif
++#if REX_PLATFORM_SWITCH
++      case Surface::kTypeIndex_ViNWindow: {
++        auto& vi_surface = static_cast<const ViNWindowSurface&>(new_surface);
++        VkViSurfaceCreateInfoNN surface_create_info;
++        surface_create_info.sType = VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN;
++        surface_create_info.pNext = nullptr;
++        surface_create_info.flags = 0;
++        surface_create_info.window = vi_surface.window();
++        vulkan_surface_create_result = ifn.vkCreateViSurfaceNN(
++            instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
++      } break;
+ #endif
+       default:
+         assert_unhandled_case(surface_type);
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index 352b5ec..a9ae413 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -352,7 +352,13 @@ if(REXGLUE_USE_VULKAN)
+ 
+     # Set policy minimum for older glslang versions with outdated cmake_minimum_required
+     set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
+-    add_subdirectory(glslang)
++    if(REXGLUE_PLATFORM_SWITCH)
++        set(UNIX TRUE)
++        add_subdirectory(glslang)
++        set(UNIX FALSE)
++    else()
++        add_subdirectory(glslang)
++    endif()
+     # Create alias for older glslang versions that don't provide it
+     if(NOT TARGET glslang::SPIRV)
+         add_library(glslang::SPIRV ALIAS SPIRV)
