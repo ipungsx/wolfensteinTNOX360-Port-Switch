@@ -61,6 +61,7 @@
 #include <rex/ui/windowed_app_context.h>
 
 #if WTNO_DEKO3D
+#include <rex/x360/xenos.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <cstdio>
