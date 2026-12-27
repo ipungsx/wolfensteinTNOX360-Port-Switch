@@ -3,6 +3,10 @@
 
 #include "wtno_pch.h"
 
+#include <bit>
+#include <cmath>
+#include <cstring>
+
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
@@ -82,4 +86,208 @@ extern "C" REX_FUNC(sub_82E8FC50) {
   }
 #endif
 }
+
+namespace {
+
+inline float LoadBeF32(const uint8_t* base, uint32_t addr) {
+  uint32_t u;
+  std::memcpy(&u, base + addr, sizeof(u));
+  return std::bit_cast<float>(__builtin_bswap32(u));
+}
+
+inline void StoreBeF32(uint8_t* base, uint32_t addr, float v) {
+  const uint32_t u = __builtin_bswap32(std::bit_cast<uint32_t>(v));
+  std::memcpy(base + addr, &u, sizeof(u));
+}
+
+inline float SvfStep(uint32_t type, float x, float f, float one_minus_f, float q, float& lp, float& bp) {
+  if (type <= 3) {
+    const float hp = (x - lp) - q * bp;
+    bp = std::fmaf(hp, f, bp);
+    lp = std::fmaf(bp, f, lp);
+    switch (type) {
+      case 0: return lp;
+      case 1: return bp;
+      case 2: return hp;
+      default: return lp + hp;
+    }
+  }
+  lp = std::fmaf(x, f, one_minus_f * lp);
+  return type == 4 ? lp : (x - lp);
+}
+
+}  // namespace
+
+// Native ARM64 XAudio2 mono SVF / 1-pole filter (sub_82F73B00).
+REX_EXTERN(__imp__sub_82F73B00);
+extern "C" REX_FUNC(sub_82F73B00) {
+  const uint32_t p = ctx.r3.u32;
+  const uint32_t type = REX_LOAD_U32(p + 24);
+  const uint32_t n = REX_LOAD_U32(p + 16);
+  if (type > 5 || n == 0) {
+    return;
+  }
+  uint32_t src = REX_LOAD_U32(p + 0);
+  uint32_t dst = REX_LOAD_U32(p + 4);
+  const uint32_t lp_addr = REX_LOAD_U32(p + 8);
+  const uint32_t bp_addr = REX_LOAD_U32(p + 12);
+  const float f = LoadBeF32(base, p + 28);
+  const float q = LoadBeF32(base, p + 32);
+  const float one_minus_f = 1.0f - f;
+  float lp = LoadBeF32(base, lp_addr);
+  float bp = LoadBeF32(base, bp_addr);
+  for (uint32_t i = 0; i < n; ++i, src += 4, dst += 4) {
+    const float out = SvfStep(type, LoadBeF32(base, src), f, one_minus_f, q, lp, bp);
+    StoreBeF32(base, dst, out);
+  }
+  StoreBeF32(base, lp_addr, lp);
+  StoreBeF32(base, bp_addr, bp);
+}
+
+// Native ARM64 XAudio2 stereo SVF / 1-pole filter (sub_82F73D10).
+REX_EXTERN(__imp__sub_82F73D10);
+extern "C" REX_FUNC(sub_82F73D10) {
+  const uint32_t p = ctx.r3.u32;
+  const uint32_t type = REX_LOAD_U32(p + 24);
+  const uint32_t n = REX_LOAD_U32(p + 16);
+  if (type > 5 || n == 0) {
+    return;
+  }
+  uint32_t src = REX_LOAD_U32(p + 0);
+  uint32_t dst = REX_LOAD_U32(p + 4);
+  const uint32_t lp_addr = REX_LOAD_U32(p + 8);
+  const uint32_t bp_addr = REX_LOAD_U32(p + 12);
+  const float f = LoadBeF32(base, p + 28);
+  const float q = LoadBeF32(base, p + 32);
+  const float one_minus_f = 1.0f - f;
+  float lp0 = LoadBeF32(base, lp_addr);
+  float lp1 = LoadBeF32(base, lp_addr + 4);
+  float bp0 = LoadBeF32(base, bp_addr);
+  float bp1 = LoadBeF32(base, bp_addr + 4);
+  const uint32_t pairs = ((n - 1) >> 1) + 1;
+  for (uint32_t i = 0; i < pairs; ++i, src += 8, dst += 8) {
+    const float out0 = SvfStep(type, LoadBeF32(base, src), f, one_minus_f, q, lp0, bp0);
+    const float out1 = SvfStep(type, LoadBeF32(base, src + 4), f, one_minus_f, q, lp1, bp1);
+    StoreBeF32(base, dst, out0);
+    StoreBeF32(base, dst + 4, out1);
+  }
+  StoreBeF32(base, lp_addr, lp0);
+  StoreBeF32(base, lp_addr + 4, lp1);
+  StoreBeF32(base, bp_addr, bp0);
+  StoreBeF32(base, bp_addr + 4, bp1);
+}
+
+// Native ARM64 XAudio2 multi-channel SVF / 1-pole filter (sub_82F737B0).
+REX_EXTERN(__imp__sub_82F737B0);
+extern "C" REX_FUNC(sub_82F737B0) {
+  const uint32_t p = ctx.r3.u32;
+  const uint32_t type = REX_LOAD_U32(p + 24);
+  const uint32_t channels = REX_LOAD_U32(p + 20);
+  if (type > 5 || channels == 0 || channels > 8) {
+    __imp__sub_82F737B0(ctx, base);
+    return;
+  }
+  const uint32_t total = REX_LOAD_U32(p + 16);
+  const uint32_t frames = total / channels;
+  if (frames == 0) {
+    return;
+  }
+  uint32_t src = REX_LOAD_U32(p + 0);
+  uint32_t dst = REX_LOAD_U32(p + 4);
+  const uint32_t lp_addr = REX_LOAD_U32(p + 8);
+  const uint32_t bp_addr = REX_LOAD_U32(p + 12);
+  const float f = LoadBeF32(base, p + 28);
+  const float q = LoadBeF32(base, p + 32);
+  const float one_minus_f = 1.0f - f;
+  float lp[8], bp[8];
+  for (uint32_t c = 0; c < channels; ++c) {
+    lp[c] = LoadBeF32(base, lp_addr + c * 4);
+    bp[c] = LoadBeF32(base, bp_addr + c * 4);
+  }
+  for (uint32_t fr = 0; fr < frames; ++fr) {
+    for (uint32_t c = 0; c < channels; ++c, src += 4, dst += 4) {
+      const float out = SvfStep(type, LoadBeF32(base, src), f, one_minus_f, q, lp[c], bp[c]);
+      StoreBeF32(base, dst, out);
+    }
+  }
+  for (uint32_t c = 0; c < channels; ++c) {
+    StoreBeF32(base, lp_addr + c * 4, lp[c]);
+    StoreBeF32(base, bp_addr + c * 4, bp[c]);
+  }
+}
+
+// Native ARM64 XAudio2 volume matrix mixer (sub_82F60D98).
+REX_EXTERN(__imp__sub_82F60D98);
+extern "C" REX_FUNC(sub_82F60D98) {
+  const uint32_t p = ctx.r3.u32;
+  uint32_t in_ch = REX_LOAD_U32(p + 24);
+  uint32_t out_ch = REX_LOAD_U32(p + 28);
+  if (REX_LOAD_U32(p + 36) != 0) {
+    in_ch = 1;
+    out_ch = 1;
+  }
+  if (in_ch == 0 || in_ch > 8 || out_ch > 8) {
+    __imp__sub_82F60D98(ctx, base);
+    return;
+  }
+  const uint32_t total_in = REX_LOAD_U32(p + 20);
+  const uint32_t frames = total_in / in_ch;
+  if (frames == 0 || out_ch == 0) {
+    return;
+  }
+  uint32_t src = REX_LOAD_U32(p + 0);
+  uint32_t dst = REX_LOAD_U32(p + 4);
+  const uint32_t mat_addr = REX_LOAD_U32(p + 8);
+  const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
+  const bool accum = REX_LOAD_U32(p + 32) != 0;
+  const uint32_t mat_len = in_ch * out_ch;
+  float mat[64];
+  for (uint32_t k = 0; k < mat_len; ++k) {
+    mat[k] = LoadBeF32(base, mat_addr + k * 4);
+  }
+  if (dmat_addr == 0) {
+    for (uint32_t fr = 0; fr < frames; ++fr, src += in_ch * 4, dst += out_ch * 4) {
+      float in_s[8];
+      for (uint32_t i = 0; i < in_ch; ++i) {
+        in_s[i] = LoadBeF32(base, src + i * 4);
+      }
+      for (uint32_t o = 0; o < out_ch; ++o) {
+        const float* row = mat + o * in_ch;
+        float sum = row[0] * in_s[0];
+        for (uint32_t i = 1; i < in_ch; ++i) {
+          sum = std::fmaf(in_s[i], row[i], sum);
+        }
+        if (accum) {
+          sum += LoadBeF32(base, dst + o * 4);
+        }
+        StoreBeF32(base, dst + o * 4, sum);
+      }
+    }
+  } else {
+    float dmat[64];
+    for (uint32_t k = 0; k < mat_len; ++k) {
+      dmat[k] = LoadBeF32(base, dmat_addr + k * 4);
+    }
+    for (uint32_t fr = 0; fr < frames; ++fr, src += in_ch * 4, dst += out_ch * 4) {
+      const float ff = float(fr);
+      float in_s[8];
+      for (uint32_t i = 0; i < in_ch; ++i) {
+        in_s[i] = LoadBeF32(base, src + i * 4);
+      }
+      for (uint32_t o = 0; o < out_ch; ++o) {
+        const float* row = mat + o * in_ch;
+        const float* drow = dmat + o * in_ch;
+        float sum = std::fmaf(drow[0], ff, row[0]) * in_s[0];
+        for (uint32_t i = 1; i < in_ch; ++i) {
+          sum = std::fmaf(std::fmaf(drow[i], ff, row[i]), in_s[i], sum);
+        }
+        if (accum) {
+          sum += LoadBeF32(base, dst + o * 4);
+        }
+        StoreBeF32(base, dst + o * 4, sum);
+      }
+    }
+  }
+}
+
 

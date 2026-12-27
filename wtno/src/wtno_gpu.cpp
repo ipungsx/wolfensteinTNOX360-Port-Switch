@@ -605,7 +605,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       {
         std::unique_lock<std::mutex> lock(ring_mutex_);
         despertado = ring_cv_.wait_for(
-            lock, hay_zpd ? std::chrono::microseconds(500) : std::chrono::milliseconds(4), [&] {
+            lock, hay_zpd ? std::chrono::milliseconds(2) : std::chrono::milliseconds(4), [&] {
               return !active_.load(std::memory_order_acquire) ||
                      write_pointer_.load(std::memory_order_acquire) != read ||
                      ring_generation_.load(std::memory_order_acquire) != generation;

@@ -132,7 +132,7 @@ void AplicarPreset(int32_t preset) {
   REXCVAR_SET(wtno_decals, p);
   REXCVAR_SET(wtno_niebla, b);
   REXCVAR_SET(wtno_destellos, b);
-  REXCVAR_SET(wtno_distorsion, s);
+  REXCVAR_SET(wtno_distorsion, false);
   REXCVAR_SET(wtno_detalle, b);
   REXCVAR_SET(wtno_tela, s);
   REXCVAR_SET(wtno_grano_pelicula, s);
@@ -539,6 +539,8 @@ void SincronizarInvitado(rex::memory::Memory* mem) {
   const int32_t fps_lock = REXCVAR_GET(wtno_fps_lock);
   const int32_t swap_interval = fps_lock <= 0 ? 0 : (fps_lock <= 45 ? 2 : 1);
   EscribirCVar(mem, 0x834B96E0u, swap_interval);  // r_swapInterval
+  // Disable fixed-tic (Xbox 360 default 1) so frames below 30/60 FPS run real-time simulation (up to 50 ms / 20 FPS).
+  EscribirCVar(mem, 0x83448BA0u, 0);              // com_fixedTic
 
   // Native id Tech 5 3D resolution scaling (HUD/UI remains 1280x720), shadow map cap, and LOD distance.
   const float escala = float(std::clamp(REXCVAR_GET(wtno_escala_render), 50, 100)) * 0.01f;

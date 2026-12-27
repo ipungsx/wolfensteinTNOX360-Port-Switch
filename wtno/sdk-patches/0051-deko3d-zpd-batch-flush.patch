@@ -1,0 +1,70 @@
+--- a/src/x360/deko/destinos.cpp
++++ b/src/x360/deko/destinos.cpp
+@@ -2925,33 +2925,46 @@
+     CerrarTrabajo();
+   }
+   const uint32_t kQueryFinished = rex::byte_swap(0xFFFFFEEDu);
+-  while (!zpd_pendientes_.empty()) {
+-    const PendienteZpd& p = zpd_pendientes_.front();
++  size_t listos = 0;
++  for (; listos < zpd_pendientes_.size(); ++listos) {
++    const PendienteZpd& p = zpd_pendientes_[listos];
+     const bool ya_pasada = trabajo_ >= p.trabajo + kRanuras;
+     const bool en_curso = nucleo_.TrabajoAbierto() && p.trabajo == trabajo_;
+     if (!ya_pasada && (en_curso || !nucleo_.TrabajoTerminado(p.trabajo))) {
+       break;
+     }
+-    dkMemBlockFlushCpuCache(oclusion_bloque_, p.ranura * kPasoZpd, kPasoZpd);
+-    uint64_t contador = 0;
+-    std::memcpy(&contador, oclusion_cpu_ + size_t(p.ranura) * kPasoZpd, sizeof(contador));
+-    auto* counts = memoria_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(p.direccion);
+-    uint32_t val = uint32_t(contador);
+-    if (val == kQueryFinished) {
+-      ++val;
+-    }
+-    counts->Total_A = val;
+-    counts->Total_B = 0;
+-    counts->ZFail_A = 0;
+-    counts->ZFail_B = 0;
+-    counts->ZPass_B = 0;
+-    counts->StencilFail_A = 0;
++  }
++  if (listos > 0) {
++    const uint32_t primero = zpd_pendientes_.front().ranura;
++    const uint32_t ultimo = zpd_pendientes_[listos - 1].ranura;
++    if (primero <= ultimo) {
++      dkMemBlockFlushCpuCache(oclusion_bloque_, primero * kPasoZpd, (ultimo - primero + 1) * kPasoZpd);
++    } else {
++      dkMemBlockFlushCpuCache(oclusion_bloque_, primero * kPasoZpd, (kRanurasZpd - primero) * kPasoZpd);
++      dkMemBlockFlushCpuCache(oclusion_bloque_, 0, (ultimo + 1) * kPasoZpd);
++    }
++    for (size_t i = 0; i < listos; ++i) {
++      const PendienteZpd& p = zpd_pendientes_.front();
++      uint64_t contador = 0;
++      std::memcpy(&contador, oclusion_cpu_ + size_t(p.ranura) * kPasoZpd, sizeof(contador));
++      auto* counts = memoria_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(p.direccion);
++      uint32_t val = uint32_t(contador);
++      if (val == kQueryFinished) {
++        ++val;
++      }
++      counts->Total_A = val;
++      counts->Total_B = 0;
++      counts->ZFail_A = 0;
++      counts->ZFail_B = 0;
++      counts->ZPass_B = 0;
++      counts->StencilFail_A = 0;
++      std::atomic_thread_fence(std::memory_order_release);
++      counts->ZPass_A = val;
++      counts->StencilFail_B = 0;
++      ++oclusion_stats_[2];
++      zpd_pendientes_.pop_front();
++    }
+     std::atomic_thread_fence(std::memory_order_release);
+-    counts->ZPass_A = val;
+-    std::atomic_thread_fence(std::memory_order_release);
+-    counts->StencilFail_B = 0;
+-    ++oclusion_stats_[2];
+-    zpd_pendientes_.pop_front();
+   }
+   return !zpd_pendientes_.empty();
+ }
