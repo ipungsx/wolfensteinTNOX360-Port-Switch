@@ -100,6 +100,43 @@ index 4edde2b..cafe723 100644
  #endif
      bool ext_1_1_KHR_get_physical_device_properties2 = false;  // #60
      bool ext_EXT_debug_utils = false;                          // #129
+diff --git a/src/graphics/vulkan/shared_memory.cpp b/src/graphics/vulkan/shared_memory.cpp
+index 6788214..b506e09 100644
+--- a/src/graphics/vulkan/shared_memory.cpp
++++ b/src/graphics/vulkan/shared_memory.cpp
+@@ -27,6 +27,10 @@ REXCVAR_DEFINE_BOOL(vulkan_sparse_shared_memory, true, "GPU/Vulkan",
+                     "Use sparse shared memory on Vulkan")
+     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+ 
++#if REX_PLATFORM_SWITCH
++extern "C" void* RexGmShadowFor(uint64_t window_address);
++#endif
++
+ namespace rex::graphics::vulkan {
+ 
+ VulkanSharedMemory::VulkanSharedMemory(VulkanCommandProcessor& command_processor,
+@@ -301,9 +305,21 @@ bool VulkanSharedMemory::UploadRanges(
+         break;
+       }
+       MakeRangeValid(upload_range_start << page_size_log2(), uint32_t(upload_buffer_size), false);
++#if REX_PLATFORM_SWITCH
++      const uint32_t page_size = uint32_t(1) << page_size_log2();
++      const uint8_t* phys_src = memory().TranslatePhysical(upload_range_start << page_size_log2());
++      for (VkDeviceSize off = 0; off < upload_buffer_size; off += page_size) {
++        const size_t chunk =
++            static_cast<size_t>(std::min<VkDeviceSize>(page_size, upload_buffer_size - off));
++        const uint8_t* src_page = phys_src + off;
++        void* shadow = RexGmShadowFor(reinterpret_cast<uint64_t>(src_page));
++        std::memcpy(upload_buffer_mapping + off, shadow ? shadow : src_page, chunk);
++      }
++#else
+       std::memcpy(upload_buffer_mapping,
+                   memory().TranslatePhysical(upload_range_start << page_size_log2()),
+                   upload_buffer_size);
++#endif
+       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
+         assert_true(upload_buffer_previous != VK_NULL_HANDLE);
+         command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
 diff --git a/src/ui/vulkan/vulkan_instance.cpp b/src/ui/vulkan/vulkan_instance.cpp
 index 914b311..6a26ef9 100644
 --- a/src/ui/vulkan/vulkan_instance.cpp
