@@ -121,8 +121,8 @@ REXCVAR_DECLARE(bool, nfsmw_dk_borrado_z_aplazado);
 REXCVAR_DECLARE(int32_t, wtno_fps_lock);
 
 // Automatic data collection while the renderer is being brought up: nothing to press on the console.
-REXCVAR_DEFINE_BOOL(wtno_oclusion_real, false, "DS2",
-                    "Contar en la GPU las muestras de las consultas de oclusion del juego (sdk-patches/0017) en vez de "
+REXCVAR_DEFINE_BOOL(wtno_oclusion_real, true, "DS2",
+                    "Contar en la GPU las muestras de las consultas de oclusion del juego (EVENT_WRITE_ZPD) en vez de "
                     "contestar con wtno_oclusion_muestras");
 REXCVAR_DEFINE_INT32(wtno_oclusion_muestras, 1000, "DS2",
                      "Muestras con las que se contesta cada consulta de oclusion sin wtno_oclusion_real (1000, como el "
@@ -596,13 +596,20 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     uint32_t read = 0;
     uint32_t generation = 0;
     while (active_.load(std::memory_order_acquire)) {
+#if WTNO_DEKO3D
+      const bool hay_zpd = destinos_ && destinos_->CompletarZpd(false);
+#else
+      const bool hay_zpd = false;
+#endif
+      bool despertado = false;
       {
         std::unique_lock<std::mutex> lock(ring_mutex_);
-        ring_cv_.wait_for(lock, std::chrono::milliseconds(4), [&] {
-          return !active_.load(std::memory_order_acquire) ||
-                 write_pointer_.load(std::memory_order_acquire) != read ||
-                 ring_generation_.load(std::memory_order_acquire) != generation;
-        });
+        despertado = ring_cv_.wait_for(
+            lock, hay_zpd ? std::chrono::microseconds(500) : std::chrono::milliseconds(4), [&] {
+              return !active_.load(std::memory_order_acquire) ||
+                     write_pointer_.load(std::memory_order_acquire) != read ||
+                     ring_generation_.load(std::memory_order_acquire) != generation;
+            });
       }
       if (!active_.load(std::memory_order_acquire)) {
         break;
@@ -620,6 +627,12 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       }
       const uint32_t written = write_pointer_.load(std::memory_order_acquire) & (words - 1);
       if (written == read) {
+#if WTNO_DEKO3D
+        // Ring idle with pending ZPD snapshots: submit open work so a synchronous guest spin unblocks.
+        if (hay_zpd && !despertado && destinos_) {
+          destinos_->CompletarZpd(true);
+        }
+#endif
         continue;
       }
       Reader reader;
@@ -636,6 +649,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 #if WTNO_DEKO3D
       if (destinos_) {
         destinos_->EsperarSubidas();
+        destinos_->CompletarZpd(false);
       }
 #endif
       const uint32_t writeback = read_pointer_writeback_.load(std::memory_order_acquire);
@@ -2233,13 +2247,24 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     if (!address) {
       return;
     }
+#if WTNO_DEKO3D
+    if (destinos_ && REXCVAR_GET(wtno_oclusion_real)) {
+      if (destinos_->ReportarZpd(address)) {
+        ++consultas_terminadas_;
+        ++consultas_medidas_;
+        if (consultas_terminadas_ % 50000 == 0) {
+          uint64_t stats[5] = {};
+          destinos_->EstadisticasOclusion(stats);
+          REXLOG_INFO("[gpu] consultas ZPD hardware: {} emitidas, {} escritas en RAM", stats[0], stats[2]);
+        }
+        return;
+      }
+    }
+#endif
     const uint32_t kQueryFinished = rex::byte_swap(0xFFFFFEEDu);  // written big-endian, the struct is LE
     auto* counts = memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(address);
     const bool end_via_z_pass = counts->ZPass_A == kQueryFinished || counts->ZPass_B == kQueryFinished;
     const bool end_via_z_fail = counts->ZFail_A == kQueryFinished || counts->ZFail_B == kQueryFinished;
-    const uint32_t query = address & ~UINT32_C(0x3F);
-    const bool real = destinos_ && REXCVAR_GET(wtno_oclusion_real);
-    if (real) PollQueries();
     // Never zero ZPass_A/StencilFail_B before writing the final counter: the guest CPU spins on
     // (ZPass_A == 0xFFFFFEED && StencilFail_B == 0xFFFFFEED) and would read 0 mid-update.
     counts->Total_B = 0;
@@ -2253,17 +2278,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       counts->ZPass_A = zpd_counter_;
       std::atomic_thread_fence(std::memory_order_release);
       counts->StencilFail_B = 0;
-      if (real) destinos_->EmpezarOclusion(query);
       return;
     }
-    uint32_t n = real ? kFakeSampleCount : uint32_t(std::max(REXCVAR_GET(wtno_oclusion_muestras), 0));
-    if (real) {
-      if (const uint64_t ticket = destinos_->TerminarOclusionAsincrona(query)) {
-        pending_queries_.push_back({query, ticket});
-        if (pending_queries_.size() > 4096) pending_queries_.pop_front();
-      }
-      if (const auto it = query_counts_.find(query); it != query_counts_.end()) n = it->second;
-    }
+    const uint32_t n = uint32_t(std::max(REXCVAR_GET(wtno_oclusion_muestras), 0));
     if (n > 0) {
       zpd_counter_ += n;
       if (zpd_counter_ == kQueryFinished) zpd_counter_ += n;
@@ -2274,7 +2291,6 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     std::atomic_thread_fence(std::memory_order_release);
     counts->StencilFail_B = 0;
     ++consultas_terminadas_;
-    if (real && n != kFakeSampleCount) ++consultas_medidas_;
     if (respuestas_.size() < 12) respuestas_.push_back(n);
     if (consultas_terminadas_ % 50000 == 0) {
       std::string lista;

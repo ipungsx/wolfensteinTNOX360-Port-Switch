@@ -84,7 +84,7 @@ class WtnoApp : public rex::ReXApp {
     DefaultFlag("nfsmw_nativo_huellas_kb_fotograma", "4096");
     // Keep Switch RAM headroom for multi-level guest physical allocations (avoids 0x0000CE01 OOM hangs).
     DefaultFlag("nfsmw_dk_subida_mb", "24");
-    DefaultFlag("nfsmw_dk_geometria_mb", "32");
+    DefaultFlag("nfsmw_dk_geometria_mb", "48");
     DefaultFlag("nfsmw_nativo_texturas_mb_max", "160");
     DefaultFlag("nfsmw_io_rangos_mb", "24");
     // id Tech 5 MegaTexture pages are 64 KB; default 256 KB floor skipped 100% of VT reads (0% cache hit, 37% re-reads).

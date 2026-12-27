@@ -241,13 +241,14 @@ float4 tfetch3D(Texture3D<float4> texture, SamplerState samplerState, float3 tex
 
 struct CubeMapData
 {
-    float3 cubeMapDirections[2];
+    float3 dir0;
+    float3 dir1;
     uint cubeMapIndex;
 };
 
 float4 tfetchCube(TextureCube<float4> texture, SamplerState samplerState, float3 texCoord, inout CubeMapData cubeMapData)
 {
-    return texture.Sample(samplerState, cubeMapData.cubeMapDirections[texCoord.z]);
+    return texture.Sample(samplerState, texCoord.z < 0.5 ? cubeMapData.dir0 : cubeMapData.dir1);
 }
 
 float4 tfetchR11G11B10(uint4 value)
@@ -320,7 +321,10 @@ float alphaTestValue(float alpha)
 float4 cube(float4 value, inout CubeMapData cubeMapData)
 {
     uint index = cubeMapData.cubeMapIndex;
-    cubeMapData.cubeMapDirections[index] = value.xyz;
+    if (index == 0u)
+        cubeMapData.dir0 = value.xyz;
+    else
+        cubeMapData.dir1 = value.xyz;
     ++cubeMapData.cubeMapIndex;
     
     return float4(0.0, 0.0, 0.0, index);

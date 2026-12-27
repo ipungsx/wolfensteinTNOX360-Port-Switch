@@ -72,6 +72,9 @@ REXCVAR_DEFINE_INT32(wtno_job_threads, 3, "WTNO", "Engine job worker threads: 0=
     .range(0, 4);
 
 REXCVAR_DECLARE(int32_t, wtno_gpu_portatil_mhz);        // wtno_app.h
+#if WTNO_DEKO3D
+REXCVAR_DECLARE(bool, wtno_oclusion_real);              // wtno_gpu.cpp
+#endif
 REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);    // sdk/src/x360/deko/texturas.cpp
 REXCVAR_DECLARE(bool, nfsmw_dk_compilar_en_fondo);      // sdk/src/x360/deko/dibujos.cpp
 REXCVAR_DECLARE(int32_t, audio_switch_tramas_en_cola);  // sdk/src/audio/switch/switch_audio_system.cpp
@@ -518,13 +521,19 @@ void SincronizarInvitado(rex::memory::Memory* mem) {
   if (!mem) return;
   g_invitado_sucio.store(false, std::memory_order_relaxed);
 
-  // Skip GPU occlusion query culling checks every frame (costs ~0.2 us) so level/checkpoint loads can never
-  // revert them and trigger occlusion flicker, while keeping depth prepass and CPU frustum culling active.
-  EscribirCVar(mem, 0x834B70D0u, 1);  // r_skipNodeGPUCulling
-  EscribirCVar(mem, 0x834B7170u, 1);  // r_skipAreaGPUCulling
-  EscribirCVar(mem, 0x834B7210u, 1);  // r_skipModelGPUCulling
-  EscribirCVar(mem, 0x834B72B0u, 1);  // r_skipLightGPUCulling
-  EscribirCVar(mem, 0x834B7EE0u, 0);  // r_dimShadowUseQuery (disable dim-shadow GPU occlusion queries)
+  // When real hardware EVENT_WRITE_ZPD is enabled, let id Tech 5's native GPU occlusion culling and
+  // dim-shadow query culling prune occluded rooms, models, lights, and flares cleanly.
+#if WTNO_DEKO3D
+  const bool oclusion_real = REXCVAR_GET(wtno_oclusion_real);
+#else
+  const bool oclusion_real = false;
+#endif
+  const int32_t saltar_gpu_cull = oclusion_real ? 0 : 1;
+  EscribirCVar(mem, 0x834B70D0u, saltar_gpu_cull);       // r_skipNodeGPUCulling
+  EscribirCVar(mem, 0x834B7170u, saltar_gpu_cull);       // r_skipAreaGPUCulling
+  EscribirCVar(mem, 0x834B7210u, saltar_gpu_cull);       // r_skipModelGPUCulling
+  EscribirCVar(mem, 0x834B72B0u, saltar_gpu_cull);       // r_skipLightGPUCulling
+  EscribirCVar(mem, 0x834B7EE0u, oclusion_real ? 1 : 0); // r_dimShadowUseQuery
 
   // Guest swap interval matching FPS LOCK (2 = 30 Hz, 1 = 60 Hz, 0 = unlocked).
   const int32_t fps_lock = REXCVAR_GET(wtno_fps_lock);

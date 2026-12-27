@@ -1610,6 +1610,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     bool hayBucles = false;
     std::vector<bool> caeAlSiguiente;
     std::vector<int32_t> destinoSalto;
+    struct BloqueIf { uint32_t fin; bool esElse; };
+    std::vector<BloqueIf> pilaIf;
+    bool usoElse = false;
 
     while (instrAddress < instrSize)
     {
@@ -1620,6 +1623,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
         for (auto& cfInstr : cfu.controlFlow)
         {
+            while (!pilaIf.empty() && pilaIf.back().fin == indiceCf)
+                pilaIf.pop_back();
+
             uint32_t address = 0;
 
             switch (cfInstr.opcode)
@@ -1643,12 +1649,43 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
             case ControlFlowOpcode::CondJmp:
             {
-                if (cfInstr.condJmp.isUnconditional || cfInstr.condJmp.direction)
+                const uint32_t target = cfInstr.condJmp.address;
+                if (cfInstr.condJmp.direction || target <= indiceCf)
+                {
                     simpleControlFlow = false;
+                }
+                else if (cfInstr.condJmp.isUnconditional)
+                {
+                    // Structured else: unconditional jump closing a then-branch into a nested else-branch.
+                    if (simpleControlFlow && !hayBucles &&
+                        !pilaIf.empty() && !pilaIf.back().esElse && pilaIf.back().fin == indiceCf + 1 &&
+                        target > indiceCf + 1 &&
+                        (pilaIf.size() < 2 || target <= pilaIf[pilaIf.size() - 2].fin))
+                    {
+                        --ifEndLabels[indiceCf + 1];
+                        ++ifEndLabels[target];
+                        pilaIf.back() = { target, true };
+                        usoElse = true;
+                    }
+                    else
+                    {
+                        simpleControlFlow = false;
+                    }
+                }
                 else
-                    ++ifEndLabels[cfInstr.condJmp.address];
+                {
+                    if (!pilaIf.empty() && target > pilaIf.back().fin)
+                    {
+                        simpleControlFlow = false;
+                    }
+                    else
+                    {
+                        ++ifEndLabels[target];
+                        pilaIf.push_back({ target, false });
+                    }
+                }
 
-                if (cfInstr.condJmp.address <= indiceCf)
+                if (target <= indiceCf)
                     soloHaciaDelante = false;
                 break;
             }
@@ -1677,6 +1714,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         controlFlowCode += 3;
         instrAddress += 12;
     }
+
+    while (!pilaIf.empty() && pilaIf.back().fin == indiceCf)
+        pilaIf.pop_back();
+    if (!pilaIf.empty() || (hayBucles && usoElse))
+        simpleControlFlow = false;
 
     /*
      * saltosLineales: jumps the translator could not nest (an unconditional jump, the end of an `if` branch) are
@@ -1924,10 +1966,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
             {
                 if (cfInstr.condJmp.isUnconditional)
                 {
-                    assert(!simpleControlFlow);
-                    println("\t\t\tpc = {};", reordenado ? posicion(cfInstr.condJmp.address) : uint32_t(cfInstr.condJmp.address));
-                    if (!lineal && !reordenado)
-                        out += "\t\t\tcontinue;\n";
+                    if (simpleControlFlow)
+                    {
+                        --indentation;
+                        indent();
+                        out += "}\n";
+                        indent();
+                        out += "else\n";
+                        indent();
+                        out += "{\n";
+                        ++indentation;
+                    }
+                    else
+                    {
+                        println("\t\t\tpc = {};", reordenado ? posicion(cfInstr.condJmp.address) : uint32_t(cfInstr.condJmp.address));
+                        if (!lineal && !reordenado)
+                            out += "\t\t\tcontinue;\n";
+                    }
                 }
                 else
                 {
@@ -2097,6 +2152,19 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         out += "\t\t}\n";
         out += "\t\tbreak;\n";
         out += "\t}\n";
+    }
+    else
+    {
+        auto findResult = ifEndLabels.find(pc);
+        if (findResult != ifEndLabels.end())
+        {
+            for (uint32_t i = 0; i < findResult->second; i++)
+            {
+                --indentation;
+                indent();
+                out += "}\n";
+            }
+        }
     }
 
 

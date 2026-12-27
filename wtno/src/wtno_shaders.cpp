@@ -200,13 +200,18 @@ struct Biblioteca::Datos {
 
   std::mutex mutex;  // the maps below: the create hooks run on game threads, IM_LOAD on the ring thread
   std::unordered_map<uint32_t, const EntradaShader*> por_direccion;  // physical address of the microcode
-  // Step 1's answers already checked against the code at that address: the next load from it (about 50,000 a second,
-  // most of them repeats) is recognised by its length and three of its words, without hashing the microcode.
+  // Step 1/2/3 answers already verified at a physical address: a 4-way small cache handles reused dynamic
+  // staging slots (e.g. 0F39C000) without re-hashing the full microcode or re-checking por_direccion.
   struct Validada {
-    const EntradaShader* entrada;
-    uint32_t palabras, primera, media, ultima;
+    const EntradaShader* entrada = nullptr;
+    uint32_t palabras = 0, primera = 0, media = 0, ultima = 0;
+    bool vertices = false;
   };
-  std::unordered_map<uint32_t, Validada> validadas;
+  struct CacheDireccion {
+    std::array<Validada, 4> entradas{};
+    uint8_t siguiente = 0;
+  };
+  std::unordered_map<uint32_t, CacheDireccion> validadas;
   std::unordered_map<uint64_t, const EntradaShader*> aprendidas;     // Huella(patched microcode)
   std::unordered_map<uint64_t, const EntradaShader*> por_microcodigo;  // step 3 results, nullptr included
   std::vector<uint32_t> temporal;
@@ -341,13 +346,27 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
   std::lock_guard<std::mutex> lock(d.mutex);
   ++d.estadisticas.cargas;
   const size_t n = microcodigo.size();
+  const uint32_t phys = fisica & 0x1FFFFFFF;
+  auto guardar_validada = [&](const EntradaShader* e) {
+    if (!fisica || !n || !e) return;
+    Datos::CacheDireccion& cache = d.validadas[phys];
+    for (Datos::Validada& v : cache.entradas) {
+      if (v.entrada == e && v.vertices == vertices && v.palabras == uint32_t(n) && v.primera == microcodigo[0] &&
+          v.media == microcodigo[n / 2] && v.ultima == microcodigo[n - 1]) {
+        return;
+      }
+    }
+    cache.entradas[cache.siguiente] = {e, uint32_t(n), microcodigo[0], microcodigo[n / 2], microcodigo[n - 1], vertices};
+    cache.siguiente = uint8_t((cache.siguiente + 1) & 3);
+  };
   if (fisica && n) {
-    if (auto it = d.validadas.find(fisica & 0x1FFFFFFF); it != d.validadas.end()) {
-      const Datos::Validada& v = it->second;
-      if (v.palabras == n && v.primera == microcodigo[0] && v.media == microcodigo[n / 2] &&
-          v.ultima == microcodigo[n - 1]) {
-        ++d.estadisticas.por_direccion;
-        return v.entrada;
+    if (auto it = d.validadas.find(phys); it != d.validadas.end()) {
+      for (const Datos::Validada& v : it->second.entradas) {
+        if (v.entrada && v.vertices == vertices && v.palabras == uint32_t(n) && v.primera == microcodigo[0] &&
+            v.media == microcodigo[n / 2] && v.ultima == microcodigo[n - 1]) {
+          ++d.estadisticas.por_direccion;
+          return v.entrada;
+        }
       }
     }
   }
@@ -356,7 +375,7 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
   // of the same length, and a wrong match here is also learned (step 2) for the rest of the session. The words
   // outside its fetch instructions must almost all be the entry's (D3D only rewrites fetches and a few exports).
   if (fisica) {
-    if (auto it = d.por_direccion.find(fisica & 0x1FFFFFFF); it != d.por_direccion.end() &&
+    if (auto it = d.por_direccion.find(phys); it != d.por_direccion.end() &&
         it->second->vertices == vertices && it->second->microcodigo.size() == microcodigo.size()) {
       const EntradaShader& e = *it->second;
       std::vector<bool> fetch(microcodigo.size(), false);
@@ -368,8 +387,7 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
       if (distintas <= std::max<size_t>(3, microcodigo.size() / 8)) {
         ++d.estadisticas.por_direccion;
         if (vertices) d.aprendidas[huella] = it->second;
-        d.validadas[fisica & 0x1FFFFFFF] = {it->second, uint32_t(n), microcodigo[0], microcodigo[n / 2],
-                                            microcodigo[n - 1]};
+        guardar_validada(it->second);
         return it->second;
       }
       ++d.estadisticas.direccion_rechazada;
@@ -377,11 +395,14 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
         REXLOG_WARN("[shaders] {} at {:08X} is no longer n{}: {} of {} words differ", vertices ? "VS" : "PS",
                     fisica, e.numero, distintas, microcodigo.size());
       }
+      // Dynamic staging address overwritten by another shader: stop re-checking this stale mapping.
+      d.por_direccion.erase(it);
     }
   }
   // 2. Learned patched microcode.
   if (auto it = d.aprendidas.find(huella); it != d.aprendidas.end()) {
     ++d.estadisticas.por_aprendizaje;
+    guardar_validada(it->second);
     return it->second;
   }
   // 3. The microcode with each candidate's fetches masked (cached, misses too).
@@ -486,6 +507,7 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
       }
     }
   }
+  guardar_validada(elegido);
   ++(parecido ? d.estadisticas.por_parecido
               : elegido ? d.estadisticas.por_microcodigo : d.estadisticas.desconocidas);
   return elegido;
