@@ -97,12 +97,14 @@ class WtnoApp : public rex::ReXApp {
     DefaultFlag("gpu_plugin", "xenos");
     DefaultFlag("gpu_allow_invalid_fetch_constants", "true");
 #if defined(__SWITCH__)
-    // Mesa NVK on Switch: force native NWindow FIFO present mode, FBO render passes (no dynamic rendering / ROV),
-    // single pipeline compiler thread, and bounded texture cache to stay within the 3.1 GB Horizon app RAM budget.
+    // Mesa NVK on Switch: force native NWindow FIFO present mode, FSI render target path (id Tech 5 EDRAM aliasing
+    // renders black on FBO; Mesa NVK GM20B supports VK_EXT_fragment_shader_interlock), fast readback_resolve for VT
+    // feedback, single pipeline compiler thread, and bounded texture cache within the 3.1 GB Horizon app RAM budget.
     DefaultFlag("vulkan_allow_present_mode_immediate", "false");
     DefaultFlag("vulkan_allow_present_mode_mailbox", "false");
     DefaultFlag("vulkan_dynamic_rendering", "false");
-    DefaultFlag("render_target_path_vulkan", "fbo");
+    DefaultFlag("render_target_path_vulkan", "fsi");
+    DefaultFlag("readback_resolve", "fast");
     DefaultFlag("async_shader_compilation", "false");
     DefaultFlag("vulkan_async_skip_incomplete_frames", "false");
     DefaultFlag("vulkan_pipeline_creation_threads", "1");
