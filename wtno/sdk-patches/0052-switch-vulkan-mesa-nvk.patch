@@ -171,7 +171,7 @@ index 914b311..6a26ef9 100644
    if (vulkan_instance->extensions_.ext_KHR_surface) {
  #include <rex/ui/vulkan/functions/instance_khr_surface.inc>
 diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
-index 23645ef..4680208 100644
+index 23645ef..465d3a0 100644
 --- a/src/ui/vulkan/vulkan_presenter.cpp
 +++ b/src/ui/vulkan/vulkan_presenter.cpp
 @@ -45,6 +45,9 @@
@@ -215,6 +215,17 @@ index 23645ef..4680208 100644
  #endif
        default:
          assert_unhandled_case(surface_type);
+@@ -1221,8 +1241,8 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+     // specification violation).
+     surface_formats.clear();
+   }
+-#if REX_PLATFORM_ANDROID
+-  // Android uses R8G8B8A8.
++#if REX_PLATFORM_ANDROID || REX_PLATFORM_SWITCH
++  // Android and Nintendo Switch NWindow use R8G8B8A8.
+   static const VkFormat kFormat8888Primary = VK_FORMAT_R8G8B8A8_UNORM;
+   static const VkFormat kFormat8888Secondary = VK_FORMAT_B8G8R8A8_UNORM;
+ #else
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
 index 352b5ec..a9ae413 100644
 --- a/thirdparty/CMakeLists.txt

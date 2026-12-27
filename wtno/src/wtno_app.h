@@ -96,6 +96,20 @@ class WtnoApp : public rex::ReXApp {
 #else
     DefaultFlag("gpu_plugin", "xenos");
     DefaultFlag("gpu_allow_invalid_fetch_constants", "true");
+#if defined(__SWITCH__)
+    // Mesa NVK on Switch: force native NWindow FIFO present mode, FBO render passes (no dynamic rendering / ROV),
+    // single pipeline compiler thread, and bounded texture cache to stay within the 3.1 GB Horizon app RAM budget.
+    DefaultFlag("vulkan_allow_present_mode_immediate", "false");
+    DefaultFlag("vulkan_allow_present_mode_mailbox", "false");
+    DefaultFlag("vulkan_dynamic_rendering", "false");
+    DefaultFlag("render_target_path_vulkan", "fbo");
+    DefaultFlag("async_shader_compilation", "false");
+    DefaultFlag("vulkan_async_skip_incomplete_frames", "false");
+    DefaultFlag("vulkan_pipeline_creation_threads", "1");
+    DefaultFlag("texture_cache_memory_limit_soft", "128");
+    DefaultFlag("texture_cache_memory_limit_hard", "192");
+    DefaultFlag("audio_switch_tramas_en_cola", "16");
+#endif
 #endif
   }
 
