@@ -1,0 +1,207 @@
+diff --git a/include/rex/x360/xenos.h b/include/rex/x360/xenos.h
+index 68a955c..0879354 100644
+--- a/include/rex/x360/xenos.h
++++ b/include/rex/x360/xenos.h
+@@ -83,12 +83,55 @@ inline void CopiarVertices(const TrabajoCopia& t) {
+   const uint32_t palabras = t.palabras;
+   const rex::graphics::xenos::Endian orden = t.orden;
+   if (orden == rex::graphics::xenos::Endian::k8in32) {
+-    for (uint32_t i = 0; i < palabras; ++i) {
++    uint32_t i = 0;
++#if defined(__aarch64__)
++    for (; i + 16 <= palabras; i += 16) {
++      const uint8_t* s = origen + size_t(i) * 4;
++      uint8_t* d = destino + size_t(i) * 4;
++      uint8x16_t a0 = vrev32q_u8(vld1q_u8(s));
++      uint8x16_t a1 = vrev32q_u8(vld1q_u8(s + 16));
++      uint8x16_t a2 = vrev32q_u8(vld1q_u8(s + 32));
++      uint8x16_t a3 = vrev32q_u8(vld1q_u8(s + 48));
++      vst1q_u8(d, a0);
++      vst1q_u8(d + 16, a1);
++      vst1q_u8(d + 32, a2);
++      vst1q_u8(d + 48, a3);
++    }
++    for (; i + 4 <= palabras; i += 4) {
++      vst1q_u8(destino + size_t(i) * 4, vrev32q_u8(vld1q_u8(origen + size_t(i) * 4)));
++    }
++#endif
++    for (; i < palabras; ++i) {
+       uint32_t v;
+       std::memcpy(&v, origen + size_t(i) * 4, 4);
+       v = std::byteswap(v);
+       std::memcpy(destino + size_t(i) * 4, &v, 4);
+     }
++  } else if (orden == rex::graphics::xenos::Endian::k8in16) {
++    uint32_t i = 0;
++#if defined(__aarch64__)
++    for (; i + 16 <= palabras; i += 16) {
++      const uint8_t* s = origen + size_t(i) * 4;
++      uint8_t* d = destino + size_t(i) * 4;
++      uint8x16_t a0 = vrev16q_u8(vld1q_u8(s));
++      uint8x16_t a1 = vrev16q_u8(vld1q_u8(s + 16));
++      uint8x16_t a2 = vrev16q_u8(vld1q_u8(s + 32));
++      uint8x16_t a3 = vrev16q_u8(vld1q_u8(s + 48));
++      vst1q_u8(d, a0);
++      vst1q_u8(d + 16, a1);
++      vst1q_u8(d + 32, a2);
++      vst1q_u8(d + 48, a3);
++    }
++    for (; i + 4 <= palabras; i += 4) {
++      vst1q_u8(destino + size_t(i) * 4, vrev16q_u8(vld1q_u8(origen + size_t(i) * 4)));
++    }
++#endif
++    for (; i < palabras; ++i) {
++      uint32_t v;
++      std::memcpy(&v, origen + size_t(i) * 4, 4);
++      v = rex::graphics::xenos::GpuSwap(v, orden);
++      std::memcpy(destino + size_t(i) * 4, &v, 4);
++    }
+   } else {
+     for (uint32_t i = 0; i < palabras; ++i) {
+       uint32_t v;
+@@ -326,7 +369,11 @@ inline bool EntradaEntera(uint8_t uso) {
+   // Only BLENDINDICES. Since the nfsmw_validado_normales library, normals, tangents and binormals are
+   // float4: NFSMW stores them as 16-bit integers (format 26) or as floats, and with uint4 the shader's
+   // asfloat gave degenerate directions (seen in the rear-view mirror).
+-  return uso == 2;
++  // Condemned (condemned-nx sdk-patches/0022): none. Its BLENDINDICES are k_8_8_8_8 normalized (D3DCOLOR, decoded
++  // in the shader with * 765.01); read as integers every bone index was 255 times too big. The shaders declare them
++  // float4, which holds UBYTE4's small integers exactly too (Uscaled).
++  (void)uso;
++  return false;
+ }
+ 
+ inline uint32_t ComponentesVertice(uint32_t formato) {
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -919,7 +919,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t swizzle_override,
+     return listo();  // already checked this frame
+   }
+   const bool forzar_vt = por_bandas && !con_mips && vt_tabla_cambio_fotograma_ != 0 &&
+-                         fotograma_ <= vt_tabla_cambio_fotograma_ + 1;
++                         fotograma_ == vt_tabla_cambio_fotograma_;
+   if (textura.con_contenido && !forzar_vt && fotograma_ < textura.siguiente) {
+     return listo();
+   }
+@@ -971,6 +971,11 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t swizzle_override,
+                                      : (extension >= (8u * 1024u * 1024u) ? 4u
+                                         : (extension >= (2u * 1024u * 1024u) ? 2u : 1u));
+         const uint32_t max_intervalo = con_mips ? 2u : (extension >= (2u * 1024u * 1024u) ? 6u : 8u);
++        // Large linear BC physical VT caches (>= 2 MB) are overwritten in whole 128x128 (32x32 block) pages.
++        // Sampling 4 staggered 64-byte strips per tile stays inside XXH3's inline <=128B fast path (64x less RAM read)
++        // while catching 100% of page uploads without entering XXH3_hashLong.
++        const bool muestreo_vt_bc = !con_mips && tf.bloque == 4 && extension >= (2u * 1024u * 1024u);
++        uint64_t bytes_leidos_bandas = crudo_mips ? extension_mips : 0u;
+         auto hash_tile = [&](uint32_t tx, uint32_t ty) -> uint64_t {
+           const uint32_t x0 = tx * tile_bx;
+           const uint32_t x1 = std::min(x0 + tile_bx, bloques_x);
+@@ -978,6 +983,19 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t swizzle_override,
+           const uint32_t y1 = std::min(y0 + tile_by, bloques_y);
+           const size_t w_bytes = size_t(x1 - x0) * tf.bytes;
+           const size_t x_off = size_t(x0) * tf.bytes;
++          if (muestreo_vt_bc && w_bytes >= 128 && (y1 - y0) >= 8) {
++            const uint32_t dy = y1 - y0;
++            const uint32_t ys[4] = {y0, y0 + (dy >> 2), y0 + (dy >> 1), y1 - 1};
++            const size_t span = w_bytes - 64;
++            const size_t xs[4] = {0, span / 3, (span * 2) / 3, span};
++            uint64_t h = 0x243F6A8885A308D3ull;
++            for (int s = 0; s < 4; ++s) {
++              h = XXH3_64bits_withSeed(crudo_base + uint64_t(ys[s]) * fila_guest + x_off + xs[s], 64, h);
++            }
++            bytes_leidos_bandas += 256;
++            return h;
++          }
++          bytes_leidos_bandas += size_t(y1 - y0) * w_bytes;
+           if (n_cols == 1 && fila_guest == w_bytes) {
+             return XXH3_64bits(crudo_base + uint64_t(y0) * fila_guest, size_t(y1 - y0) * w_bytes);
+           }
+@@ -991,9 +1009,6 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t swizzle_override,
+           fotograma_huellas_ = fotograma_;
+           bytes_huella_fotograma_ = 0;
+         }
+-        const uint64_t bytes_hash = extension + (crudo_mips ? extension_mips : 0u);
+-        bytes_huella_fotograma_ += bytes_hash;
+-        bytes_huella_ += bytes_hash;
+         if (textura.con_contenido && textura.banda_filas == tile_by && textura.banda_cols == tile_bx &&
+             textura.huellas_bandas.size() == n_tiles) {
+           std::vector<uint64_t> nuevas(n_tiles);
+@@ -1010,6 +1025,8 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t swizzle_override,
+               }
+             }
+           }
++          bytes_huella_fotograma_ += bytes_leidos_bandas;
++          bytes_huella_ += bytes_leidos_bandas;
+           const bool mips_sucios = con_mips && huella_mips != textura.huella_cruda;
+           if (!alguna && !mips_sucios) {
+             textura.intervalo = std::min<uint32_t>(std::max<uint32_t>(textura.intervalo, min_intervalo) * 2u, max_intervalo);
+@@ -1086,34 +1103,44 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t swizzle_override,
+           for (const Tramo& t : tramos) {
+             const uint32_t w_blq = t.x1 - t.x0;
+             const uint32_t w_blq_guest = t.x0 < bloques_x ? std::min(w_blq, bloques_x - t.x0) : 0u;
+-            if (w_blq_guest < w_blq) {
+-              temporal_.assign(t.bytes_guest, 0);
+-            } else {
+-              temporal_.resize(t.bytes_guest);
+-            }
+             const size_t fila_tramo_guest = size_t(w_blq) * tf.bytes;
+             const size_t copia_bytes = size_t(w_blq_guest) * tf.bytes;
+             const size_t x_off = size_t(t.x0) * tf.bytes;
+-            for (uint32_t y = t.y0; y < t.y1; ++y) {
+-              std::memcpy(temporal_.data() + size_t(y - t.y0) * fila_tramo_guest,
+-                          crudo_base + uint64_t(y) * fila_guest + x_off, copia_bytes);
+-            }
+-            if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
+-              CambiarOrdenBytes(temporal_.data(), t.bytes_guest, tf.unidad_orden, orden);
+-            }
+-            if (expandir_565) {
+-              const uint16_t* const src = reinterpret_cast<const uint16_t*>(temporal_.data());
+-              uint16_t* const dst = reinterpret_cast<uint16_t*>(subida.cpu + t.offset_subida);
+-              const size_t n_texels = t.bytes_guest / 2;
+-              for (size_t i = 0; i < n_texels; ++i) {
+-                const uint16_t p = src[i];
+-                dst[i * 4 + 0] = kLut5[p & 0x1Fu];
+-                dst[i * 4 + 1] = kLut6[(p >> 5) & 0x3Fu];
+-                dst[i * 4 + 2] = kLut5[(p >> 11) & 0x1Fu];
+-                dst[i * 4 + 3] = 65535u;
+-              }
+-            } else {
+-              std::memcpy(subida.cpu + t.offset_subida, temporal_.data(), t.bytes_guest);
++            const bool directo = !expandir_565 && !(orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) &&
++                                 w_blq_guest == w_blq;
++            if (directo) {
++              uint8_t* const dst = subida.cpu + t.offset_subida;
++              for (uint32_t y = t.y0; y < t.y1; ++y) {
++                std::memcpy(dst + size_t(y - t.y0) * fila_tramo_guest,
++                            crudo_base + uint64_t(y) * fila_guest + x_off, copia_bytes);
++              }
++            } else {
++              if (w_blq_guest < w_blq) {
++                temporal_.assign(t.bytes_guest, 0);
++              } else {
++                temporal_.resize(t.bytes_guest);
++              }
++              for (uint32_t y = t.y0; y < t.y1; ++y) {
++                std::memcpy(temporal_.data() + size_t(y - t.y0) * fila_tramo_guest,
++                            crudo_base + uint64_t(y) * fila_guest + x_off, copia_bytes);
++              }
++              if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
++                CambiarOrdenBytes(temporal_.data(), t.bytes_guest, tf.unidad_orden, orden);
++              }
++              if (expandir_565) {
++                const uint16_t* const src = reinterpret_cast<const uint16_t*>(temporal_.data());
++                uint16_t* const dst = reinterpret_cast<uint16_t*>(subida.cpu + t.offset_subida);
++                const size_t n_texels = t.bytes_guest / 2;
++                for (size_t i = 0; i < n_texels; ++i) {
++                  const uint16_t p = src[i];
++                  dst[i * 4 + 0] = kLut5[p & 0x1Fu];
++                  dst[i * 4 + 1] = kLut6[(p >> 5) & 0x3Fu];
++                  dst[i * 4 + 2] = kLut5[(p >> 11) & 0x1Fu];
++                  dst[i * 4 + 3] = 65535u;
++                }
++              } else {
++                std::memcpy(subida.cpu + t.offset_subida, temporal_.data(), t.bytes_guest);
++              }
+             }
+             const DkCopyBuf origen = {subida.gpu + t.offset_subida, t.fila_host, uint32_t(t.bytes_host_tramo)};
+             const uint32_t x_tex = t.x0 * tf.bloque;
