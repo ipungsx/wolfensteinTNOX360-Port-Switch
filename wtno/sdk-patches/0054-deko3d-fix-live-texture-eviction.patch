@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ipungsx <53949033+ipungsx@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:22:00 +0000
+Subject: [PATCH] deko3d: fix live texture eviction on early cache hit and widen VT BC tile sampling to 6 strips
+
+---
+ src/x360/deko/texturas.cpp | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -66,7 +66,7 @@
+ constexpr uint16_t kSwizzleRGGG = (1 << 3) | (1 << 6) | (1 << 9);
+ constexpr uint16_t kSwizzleRGBA = (1 << 3) | (2 << 6) | (3 << 9);
+ constexpr uint16_t kSwizzleBGRA = 2 | (1 << 3) | (0 << 6) | (3 << 9);
+-constexpr uint64_t kFotogramasSinUsoParaSoltar = 120;
++constexpr uint64_t kFotogramasSinUsoParaSoltar = 300;
+ constexpr uint32_t kDescriptoresReservados = 8;  // 0-2 empty textures, the rest free for the renderer
+ 
+ // The sampler's type in the constant table (D3DXPARAMETER_TYPE): what the translator declared the texture as.
+@@ -926,6 +926,7 @@
+   const bool forzar_vt = por_bandas && !con_mips && vt_tabla_cambio_fotograma_ != 0 &&
+                          fotograma_ <= vt_tabla_cambio_fotograma_ + 1;
+   if (textura.con_contenido && !forzar_vt && fotograma_ < textura.siguiente) {
++    textura.fotograma = fotograma_;
+     return listo();
+   }
+   textura.fotograma = fotograma_;
+@@ -976,7 +977,8 @@
+                                         : (extension >= (2u * 1024u * 1024u) ? 2u : 1u));
+         const uint32_t max_intervalo = con_mips ? 2u : (extension >= (2u * 1024u * 1024u) ? 6u : 8u);
+         // Large linear BC physical VT caches (>= 2 MB) are overwritten in whole 128x128 (32x32 block) pages.
+-        // 4 strips per tile cover all 4 quadrants (256B vs 16KB = 64x less RAM read, 2x fewer XXH3 calls).
++        // 6 strips per tile cover top/mid/bottom and left/center/right (384B vs 16KB = 42x less RAM read) without
++        // missing sparse decal/prop VT updates.
+         const bool muestreo_vt_bc = !con_mips && tf.bloque == 4 && extension >= (2u * 1024u * 1024u);
+         uint64_t bytes_leidos_bandas = crudo_mips ? extension_mips : 0u;
+         auto hash_tile = [&](uint32_t tx, uint32_t ty) -> uint64_t {
+@@ -987,14 +989,14 @@
+           const size_t x_off = size_t(x0) * tf.bytes;
+           if (muestreo_vt_bc && w_bytes >= 128 && (y1 - y0) >= 8) {
+             const uint32_t dy = y1 - y0;
+-            const uint32_t ys[4] = {y0, y0 + (dy >> 2), y0 + ((dy * 3) >> 2), y1 - 1};
++            const uint32_t ys[6] = {y0, y0 + (dy / 5), y0 + ((dy * 2) / 5), y0 + ((dy * 3) / 5), y0 + ((dy * 4) / 5), y1 - 1};
+             const size_t span = w_bytes - 64;
+-            const size_t xs[4] = {0, span, span >> 1, span};
++            const size_t xs[6] = {0, span >> 1, span, 0, span >> 1, span};
+             uint64_t h = 0x243F6A8885A308D3ull;
+-            for (int s = 0; s < 4; ++s) {
++            for (int s = 0; s < 6; ++s) {
+               h = XXH3_64bits_withSeed(crudo_base + uint64_t(ys[s]) * fila_guest + x_off + xs[s], 64, h);
+             }
+-            bytes_leidos_bandas += 256;
++            bytes_leidos_bandas += 384;
+             return h;
+           }
+           bytes_leidos_bandas += size_t(y1 - y0) * w_bytes;
+-- 
+2.43.0
