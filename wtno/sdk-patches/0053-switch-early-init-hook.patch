@@ -1,0 +1,22 @@
+diff --git a/src/ui/windowed_app_main_switch.cpp b/src/ui/windowed_app_main_switch.cpp
+index 4f79067..7442144 100644
+--- a/src/ui/windowed_app_main_switch.cpp
++++ b/src/ui/windowed_app_main_switch.cpp
+@@ -25,6 +25,7 @@ extern "C" {
+ // libnx runtime internals used for the exit below.
+ extern u32 __nx_applet_exit_mode;
+ NX_NORETURN void __libnx_exit(int rc);
++__attribute__((weak)) void WtnoSwitchEarlyInit(void);
+ }
+ 
+ namespace {
+@@ -58,6 +59,9 @@ namespace {
+ }  // namespace
+ 
+ int main(int argc, char* argv[]) {
++  if (WtnoSwitchEarlyInit) {
++    WtnoSwitchEarlyInit();
++  }
+   auto remaining = rex::cvar::Init(argc, argv);
+   rex::cvar::ApplyEnvironment();
+   rex::InitLoggingEarly();

@@ -35,6 +35,10 @@ void Configurar() {
   REXLOG_INFO("[cpu] mtmsrd regions: {}", ppc_msr_cerrojo_global_() ? "global mutex (codegen)" : "per thread");
 }
 
+#if defined(__SWITCH__)
+extern "C" const char* WtnoLargePagesReport(void);
+#endif
+
 void InformarSistema() {
 #if defined(__SWITCH__)
   const u32 hos = hosversionGet();
@@ -43,6 +47,7 @@ void InformarSistema() {
               HOSVER_MINOR(hos), HOSVER_MICRO(hos), hosversionIsAtmosphere() ? " (Atmosphere)" : "",
               aplicacion ? "title takeover" : "APPLET MODE",
               appletGetOperationMode() == AppletOperationMode_Handheld ? "handheld" : "docked");
+  REXLOG_INFO("wtno-nx: {}", WtnoLargePagesReport());
   if (!aplicacion) {
     REXLOG_WARN("wtno-nx: started as an applet (from the album?): not enough memory. Start any game while "
                 "holding R and open the Homebrew Menu from there");

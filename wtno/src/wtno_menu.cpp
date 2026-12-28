@@ -65,7 +65,7 @@ REXCVAR_DEFINE_BOOL(wtno_particulas, true, "WTNO", "Particles (r_skipParticles)"
 REXCVAR_DEFINE_BOOL(wtno_decals, true, "WTNO", "Decals (r_skipDecals)");
 REXCVAR_DEFINE_BOOL(wtno_niebla, true, "WTNO", "Fog (r_skipFog)");
 REXCVAR_DEFINE_BOOL(wtno_destellos, true, "WTNO", "Lens flares and glare (r_skipFlares / Glare)");
-REXCVAR_DEFINE_BOOL(wtno_distorsion, false, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
+REXCVAR_DEFINE_BOOL(wtno_distorsion, true, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
 REXCVAR_DEFINE_BOOL(wtno_detalle, true, "WTNO", "Detail meshes (r_skipDetail)");
 REXCVAR_DEFINE_BOOL(wtno_tela, false, "WTNO", "Cloth simulation (r_skipCloth)");
 REXCVAR_DEFINE_INT32(wtno_job_threads, 3, "WTNO", "Engine job worker threads: 0=stock(6), 2-4 tuned for Switch 3 cores")
@@ -132,7 +132,7 @@ void AplicarPreset(int32_t preset) {
   REXCVAR_SET(wtno_decals, p);
   REXCVAR_SET(wtno_niebla, b);
   REXCVAR_SET(wtno_destellos, b);
-  REXCVAR_SET(wtno_distorsion, false);
+  REXCVAR_SET(wtno_distorsion, true);
   REXCVAR_SET(wtno_detalle, b);
   REXCVAR_SET(wtno_tela, s);
   REXCVAR_SET(wtno_grano_pelicula, s);

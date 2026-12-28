@@ -27,7 +27,7 @@ list(APPEND WTNO_SOURCES
     src/wtno_shaders.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../shaders/ds_shader_library.cpp)
 if(REXGLUE_PLATFORM_SWITCH)
-    list(APPEND WTNO_SOURCES src/wtno_menu.cpp)
+    list(APPEND WTNO_SOURCES src/wtno_menu.cpp src/wtno_large_pages.cpp)
 else()
     # Desktop build (tests on a PC): no options overlay. The shader collection works the same as on the Switch.
     list(APPEND WTNO_SOURCES src/wtno_host.cpp)
@@ -50,7 +50,7 @@ endif()
 target_include_directories(wtno PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
                            ${REXSDK_DIR}/thirdparty/xxHash)
 
-set(WTNO_VERSION "0.4.5")
+set(WTNO_VERSION "0.4.6")
 execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 OUTPUT_VARIABLE WTNO_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT WTNO_COMMIT)
