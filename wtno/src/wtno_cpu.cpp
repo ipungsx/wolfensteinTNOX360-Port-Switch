@@ -15,6 +15,9 @@
 #if defined(__SWITCH__)
 #include <switch.h>
 #endif
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 REXCVAR_DECLARE(bool, switch_atajos_depuracion);  // the SDK's ZL + ZR shortcuts
 
@@ -35,10 +38,6 @@ void Configurar() {
   REXLOG_INFO("[cpu] mtmsrd regions: {}", ppc_msr_cerrojo_global_() ? "global mutex (codegen)" : "per thread");
 }
 
-#if defined(__SWITCH__)
-extern "C" const char* WtnoLargePagesReport(void);
-#endif
-
 void InformarSistema() {
 #if defined(__SWITCH__)
   const u32 hos = hosversionGet();
@@ -47,7 +46,6 @@ void InformarSistema() {
               HOSVER_MINOR(hos), HOSVER_MICRO(hos), hosversionIsAtmosphere() ? " (Atmosphere)" : "",
               aplicacion ? "title takeover" : "APPLET MODE",
               appletGetOperationMode() == AppletOperationMode_Handheld ? "handheld" : "docked");
-  REXLOG_INFO("wtno-nx: {}", WtnoLargePagesReport());
   if (!aplicacion) {
     REXLOG_WARN("wtno-nx: started as an applet (from the album?): not enough memory. Start any game while "
                 "holding R and open the Homebrew Menu from there");
@@ -67,6 +65,16 @@ extern "C" void wtno_regcheck_fail(const char*, const char*, int, const char*, c
 // Run the exact original function, then yield/sleep cooperatively when it asks the caller to keep spinning.
 REX_EXTERN(__imp__sub_82E8FC50);
 extern "C" REX_FUNC(sub_82E8FC50) {
+#if defined(__SWITCH__)
+  // Main game/render-submitting thread runs at 0x3B (same as the 4 background VT transcode workers),
+  // which lets VT workers preempt frame submission and create 28-37 ms GPU idle gaps.
+  // Raise it once to 0x34: still below XMA Decoder (0x2B), GPU ring (0x2C), and XAudio2 (0x2E).
+  static thread_local bool g_main_prio_raised = false;
+  if (!g_main_prio_raised) {
+    g_main_prio_raised = true;
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x34);
+  }
+#endif
   const u32 wait_struct = ctx.r3.u32;
   __imp__sub_82E8FC50(ctx, base);
   static thread_local uint32_t g_spin_streak = 0;
@@ -170,12 +178,45 @@ extern "C" REX_FUNC(sub_82F73D10) {
   float bp0 = LoadBeF32(base, bp_addr);
   float bp1 = LoadBeF32(base, bp_addr + 4);
   const uint32_t pairs = ((n - 1) >> 1) + 1;
+#if defined(__aarch64__)
+  float32x2_t vlp = {lp0, lp1};
+  float32x2_t vbp = {bp0, bp1};
+  const float32x2_t vf = vdup_n_f32(f);
+  const float32x2_t v1mf = vdup_n_f32(one_minus_f);
+  const float32x2_t vq = vdup_n_f32(q);
+  if (type <= 3) {
+    for (uint32_t i = 0; i < pairs; ++i, src += 8, dst += 8) {
+      const float32x2_t x = vreinterpret_f32_u8(vrev32_u8(vld1_u8(base + src)));
+      const float32x2_t hp = vfms_f32(vsub_f32(x, vlp), vq, vbp);
+      vbp = vfma_f32(vbp, hp, vf);
+      vlp = vfma_f32(vlp, vbp, vf);
+      float32x2_t out;
+      if (type == 0) out = vlp;
+      else if (type == 1) out = vbp;
+      else if (type == 2) out = hp;
+      else out = vadd_f32(vlp, hp);
+      vst1_u8(base + dst, vrev32_u8(vreinterpret_u8_f32(out)));
+    }
+  } else {
+    for (uint32_t i = 0; i < pairs; ++i, src += 8, dst += 8) {
+      const float32x2_t x = vreinterpret_f32_u8(vrev32_u8(vld1_u8(base + src)));
+      vlp = vfma_f32(vmul_f32(v1mf, vlp), x, vf);
+      const float32x2_t out = (type == 4) ? vlp : vsub_f32(x, vlp);
+      vst1_u8(base + dst, vrev32_u8(vreinterpret_u8_f32(out)));
+    }
+  }
+  lp0 = vget_lane_f32(vlp, 0);
+  lp1 = vget_lane_f32(vlp, 1);
+  bp0 = vget_lane_f32(vbp, 0);
+  bp1 = vget_lane_f32(vbp, 1);
+#else
   for (uint32_t i = 0; i < pairs; ++i, src += 8, dst += 8) {
     const float out0 = SvfStep(type, LoadBeF32(base, src), f, one_minus_f, q, lp0, bp0);
     const float out1 = SvfStep(type, LoadBeF32(base, src + 4), f, one_minus_f, q, lp1, bp1);
     StoreBeF32(base, dst, out0);
     StoreBeF32(base, dst + 4, out1);
   }
+#endif
   StoreBeF32(base, lp_addr, lp0);
   StoreBeF32(base, lp_addr + 4, lp1);
   StoreBeF32(base, bp_addr, bp0);
@@ -292,6 +333,103 @@ extern "C" REX_FUNC(sub_82F60D98) {
         StoreBeF32(base, dst + o * 4, sum);
       }
     }
+  }
+}
+
+// Native ARM64 NEON XAudio2 diagonal volume matrix mixer (sub_82F62C70).
+REX_EXTERN(__imp__sub_82F62C70);
+extern "C" REX_FUNC(sub_82F62C70) {
+  const uint32_t p = ctx.r3.u32;
+  const uint32_t total = REX_LOAD_U32(p + 20);
+  if (total == 0) {
+    return;
+  }
+  const uint32_t in_ch = REX_LOAD_U32(p + 24);
+  const bool same_gain = REX_LOAD_U32(p + 36) != 0;
+  if (!same_gain && in_ch != 1 && in_ch != 2 && in_ch != 4) {
+    __imp__sub_82F62C70(ctx, base);
+    return;
+  }
+  uint32_t src = REX_LOAD_U32(p + 0);
+  uint32_t dst = REX_LOAD_U32(p + 4);
+  const uint32_t mat_addr = REX_LOAD_U32(p + 8);
+  const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
+  const bool accum = REX_LOAD_U32(p + 32) != 0;
+
+  float g[4], dg[4];
+  if (same_gain || in_ch == 1) {
+    const float g0 = LoadBeF32(base, mat_addr);
+    const float d0 = dmat_addr ? LoadBeF32(base, dmat_addr) : 0.0f;
+    g[0] = g0;
+    g[1] = g0 + d0;
+    g[2] = g0 + 2.0f * d0;
+    g[3] = g0 + 3.0f * d0;
+    dg[0] = dg[1] = dg[2] = dg[3] = 4.0f * d0;
+  } else if (in_ch == 2) {
+    const float g0 = LoadBeF32(base, mat_addr);
+    const float g1 = LoadBeF32(base, mat_addr + 12);
+    const float d0 = dmat_addr ? LoadBeF32(base, dmat_addr) : 0.0f;
+    const float d1 = dmat_addr ? LoadBeF32(base, dmat_addr + 12) : 0.0f;
+    g[0] = g0;
+    g[1] = g1;
+    g[2] = g0 + d0;
+    g[3] = g1 + d1;
+    dg[0] = dg[2] = 2.0f * d0;
+    dg[1] = dg[3] = 2.0f * d1;
+  } else {
+    g[0] = LoadBeF32(base, mat_addr);
+    g[1] = LoadBeF32(base, mat_addr + 20);
+    g[2] = LoadBeF32(base, mat_addr + 40);
+    g[3] = LoadBeF32(base, mat_addr + 60);
+    if (dmat_addr) {
+      dg[0] = LoadBeF32(base, dmat_addr);
+      dg[1] = LoadBeF32(base, dmat_addr + 20);
+      dg[2] = LoadBeF32(base, dmat_addr + 40);
+      dg[3] = LoadBeF32(base, dmat_addr + 60);
+    } else {
+      dg[0] = dg[1] = dg[2] = dg[3] = 0.0f;
+    }
+  }
+
+  uint32_t i = 0;
+#if defined(__aarch64__)
+  float32x4_t vg = vld1q_f32(g);
+  const float32x4_t vdg = vld1q_f32(dg);
+  if (accum) {
+    for (; i + 4 <= total; i += 4, src += 16, dst += 16) {
+      const float32x4_t s = vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + src)));
+      const float32x4_t d = vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + dst)));
+      const float32x4_t out = vfmaq_f32(d, s, vg);
+      vst1q_u8(base + dst, vrev32q_u8(vreinterpretq_u8_f32(out)));
+      vg = vaddq_f32(vg, vdg);
+    }
+  } else {
+    for (; i + 4 <= total; i += 4, src += 16, dst += 16) {
+      const float32x4_t s = vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + src)));
+      const float32x4_t out = vmulq_f32(s, vg);
+      vst1q_u8(base + dst, vrev32q_u8(vreinterpretq_u8_f32(out)));
+      vg = vaddq_f32(vg, vdg);
+    }
+  }
+  vst1q_f32(g, vg);
+#else
+  for (; i + 4 <= total; i += 4, src += 16, dst += 16) {
+    for (uint32_t lane = 0; lane < 4; ++lane) {
+      float out = LoadBeF32(base, src + lane * 4) * g[lane];
+      if (accum) {
+        out += LoadBeF32(base, dst + lane * 4);
+      }
+      StoreBeF32(base, dst + lane * 4, out);
+      g[lane] += dg[lane];
+    }
+  }
+#endif
+  for (uint32_t lane = 0; i < total; ++i, ++lane, src += 4, dst += 4) {
+    float out = LoadBeF32(base, src) * g[lane];
+    if (accum) {
+      out += LoadBeF32(base, dst);
+    }
+    StoreBeF32(base, dst, out);
   }
 }
 

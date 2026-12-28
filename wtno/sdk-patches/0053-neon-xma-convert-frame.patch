@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ipungsx <53949033+ipungsx@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 08:20:00 +0000
+Subject: [PATCH] audio: vectorize XmaContext::ConvertFrame with ARM64 NEON
+
+---
+ src/audio/xma_context.cpp | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/src/audio/xma_context.cpp b/src/audio/xma_context.cpp
+--- a/src/audio/xma_context.cpp
++++ b/src/audio/xma_context.cpp
+@@ -34,6 +34,10 @@
+ #include <rex/cvar.h>
+ #include <rex/filesystem.h>
+ 
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++
+ extern "C" {
+ #if REX_COMPILER_MSVC
+ #pragma warning(push)
+@@ -1154,6 +1158,33 @@ void XmaContext::ConvertFrame(const uint8_t** samples, bool is_two_channel,
+       _mm_storeu_si128(reinterpret_cast<__m128i*>(&out[i]), out_mm);
+     }
+   }
++#elif defined(__aarch64__)
++  static_assert(kSamplesPerFrame % 8 == 0);
++  const auto in_channel_0 = reinterpret_cast<const float*>(samples[0]);
++  const float32x4_t v_min = vdupq_n_f32(-1.0f);
++  const float32x4_t v_max = vdupq_n_f32(1.0f);
++  const float32x4_t v_scale = vdupq_n_f32(scale);
++  if (is_two_channel) {
++    const auto in_channel_1 = reinterpret_cast<const float*>(samples[1]);
++    for (uint32_t i = 0; i < kSamplesPerFrame; i += 4) {
++      float32x4_t f0 = vmulq_f32(vmaxq_f32(v_min, vminq_f32(v_max, vld1q_f32(&in_channel_0[i]))), v_scale);
++      float32x4_t f1 = vmulq_f32(vmaxq_f32(v_min, vminq_f32(v_max, vld1q_f32(&in_channel_1[i]))), v_scale);
++      int16x4_t s0 = vqmovn_s32(vcvtnq_s32_f32(f0));
++      int16x4_t s1 = vqmovn_s32(vcvtnq_s32_f32(f1));
++      int16x4_t be0 = vreinterpret_s16_u8(vrev16_u8(vreinterpret_u8_s16(s0)));
++      int16x4_t be1 = vreinterpret_s16_u8(vrev16_u8(vreinterpret_u8_s16(s1)));
++      int16x4x2_t interleaved = {{be0, be1}};
++      vst2_s16(&out[i * 2], interleaved);
++    }
++  } else {
++    for (uint32_t i = 0; i < kSamplesPerFrame; i += 8) {
++      float32x4_t f0 = vmulq_f32(vmaxq_f32(v_min, vminq_f32(v_max, vld1q_f32(&in_channel_0[i]))), v_scale);
++      float32x4_t f1 = vmulq_f32(vmaxq_f32(v_min, vminq_f32(v_max, vld1q_f32(&in_channel_0[i + 4]))), v_scale);
++      int16x8_t s = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(f0)), vqmovn_s32(vcvtnq_s32_f32(f1)));
++      int16x8_t be = vreinterpretq_s16_u8(vrev16q_u8(vreinterpretq_u8_s16(s)));
++      vst1q_s16(&out[i], be);
++    }
++  }
+ #else
+   uint32_t o = 0;
+   for (uint32_t i = 0; i < kSamplesPerFrame; i++) {
+-- 
+2.43.0
