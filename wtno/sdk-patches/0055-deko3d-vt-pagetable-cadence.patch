@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ipungsx <53949033+ipungsx@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 12:49:00 +0000
+Subject: [PATCH] deko3d: check large (>=2MB) multi-mip VT page tables every 2-4 frames
+
+---
+ src/x360/deko/texturas.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -973,10 +973,11 @@
+         const uint32_t n_cols = (bloques_x + tile_bx - 1) / tile_bx;
+         const uint32_t n_filas = (bloques_y + tile_by - 1) / tile_by;
+         const uint32_t n_tiles = n_cols * n_filas;
+-        const uint32_t min_intervalo = con_mips ? 1u
++        const uint32_t min_intervalo = con_mips ? (extension >= (2u * 1024u * 1024u) ? 2u : 1u)
+                                      : (extension >= (8u * 1024u * 1024u) ? 4u
+                                         : (extension >= (2u * 1024u * 1024u) ? 2u : 1u));
+-        const uint32_t max_intervalo = con_mips ? 2u : (extension >= (2u * 1024u * 1024u) ? 6u : 8u);
++        const uint32_t max_intervalo = con_mips ? (extension >= (2u * 1024u * 1024u) ? 4u : 2u)
++                                                : (extension >= (2u * 1024u * 1024u) ? 6u : 8u);
+         // Large linear BC physical VT caches (>= 2 MB) are overwritten in whole 128x128 (32x32 block) pages.
+         // 6 strips per tile cover top/mid/bottom and left/center/right (384B vs 16KB = 42x less RAM read) without
+         // missing sparse decal/prop VT updates.
+-- 
+2.43.0
