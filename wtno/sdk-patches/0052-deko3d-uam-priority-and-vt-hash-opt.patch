@@ -1,0 +1,119 @@
+diff --git a/src/ui/deko3d/compilador.cpp b/src/ui/deko3d/compilador.cpp
+index 9e913c3..0f9abd2 100644
+--- a/src/ui/deko3d/compilador.cpp
++++ b/src/ui/deko3d/compilador.cpp
+@@ -16,7 +16,7 @@ namespace rex::deko3d {
+ 
+ namespace {
+ constexpr size_t kPila = 8u << 20;
+-constexpr int kPrioridad = 0x3B;
++constexpr int kPrioridad = 0x3F;  // lowest Horizon user priority: never preempt gameplay or audio threads
+ 
+ // A shader that uses what the game's do (a UBO, a texture, a dynamic loop), to know at start that uam works here.
+ constexpr char kAutoprueba[] = R"(#version 460
+@@ -60,6 +60,7 @@ struct Compilador::Datos {
+     VaciarRegistro();
+     for (;;) {
+       Tarea tarea;
++      bool mas_en_cola = false;
+       {
+         std::unique_lock<std::mutex> cerrojo(candado);
+         hay_trabajo.wait(cerrojo, [this] { return parar || !cola.empty(); });
+@@ -68,11 +69,17 @@ struct Compilador::Datos {
+         }
+         tarea = std::move(cola.front());
+         cola.pop_front();
++        mas_en_cola = !cola.empty();
+       }
+       uam::Result r = uam::compile(tarea.vertices ? uam::Stage::Vertex : uam::Stage::Fragment, tarea.glsl.c_str());
+       tarea.hecho(Resultado{r.ok, std::move(r.dksh), std::move(r.log)});
+-      std::lock_guard<std::mutex> cerrojo(candado);
+-      --pendientes;
++      {
++        std::lock_guard<std::mutex> cerrojo(candado);
++        --pendientes;
++      }
++      if (mas_en_cola) {
++        svcSleepThread(2'000'000LL);  // give gameplay threads and newlib heap lock breathing room
++      }
+     }
+     uam::shutdown();
+   }
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -944,10 +944,10 @@
+                       uint64_t(bloques_x_leidos) * tf.bytes;
+     const uint64_t extension = (capas - 1) * zancada_cara + extension_capa;
+     if (dir_base + extension <= kMemoriaFisica) {
+-      // At the maximum interval, from 32 to 39 depending on the texture, so they do not coincide.
++      // At the maximum interval, from 128 to 143 depending on the texture, so immutable textures rarely re-hash.
+       auto sin_cambios = [&] {
+-        textura.intervalo = std::min<uint32_t>(textura.intervalo * 2, 32);
+-        textura.siguiente = fotograma_ + textura.intervalo + (textura.intervalo == 32 ? (clave >> 7) & 7 : 0);
++        textura.intervalo = std::min<uint32_t>(textura.intervalo * 2, 128);
++        textura.siguiente = fotograma_ + textura.intervalo + (textura.intervalo == 128 ? (clave >> 7) & 15 : 0);
+         return listo();
+       };
+       if (muestreo_huellas_ < 0) {
+@@ -976,7 +976,7 @@
+                                         : (extension >= (2u * 1024u * 1024u) ? 2u : 1u));
+         const uint32_t max_intervalo = con_mips ? 2u : (extension >= (2u * 1024u * 1024u) ? 6u : 8u);
+         // Large linear BC physical VT caches (>= 2 MB) are overwritten in whole 128x128 (32x32 block) pages.
+-        // 8 strips per tile cover all 4 corners, side edges, and interior (512B vs 16KB = 32x less RAM read).
++        // 4 strips per tile cover all 4 quadrants (256B vs 16KB = 64x less RAM read, 2x fewer XXH3 calls).
+         const bool muestreo_vt_bc = !con_mips && tf.bloque == 4 && extension >= (2u * 1024u * 1024u);
+         uint64_t bytes_leidos_bandas = crudo_mips ? extension_mips : 0u;
+         auto hash_tile = [&](uint32_t tx, uint32_t ty) -> uint64_t {
+@@ -987,15 +987,14 @@
+           const size_t x_off = size_t(x0) * tf.bytes;
+           if (muestreo_vt_bc && w_bytes >= 128 && (y1 - y0) >= 8) {
+             const uint32_t dy = y1 - y0;
+-            const uint32_t ys[8] = {y0, y0, y0 + (dy >> 2), y0 + (dy >> 1), y0 + (dy >> 1),
+-                                    y0 + ((dy * 3) >> 2), y1 - 1, y1 - 1};
++            const uint32_t ys[4] = {y0, y0 + (dy >> 2), y0 + ((dy * 3) >> 2), y1 - 1};
+             const size_t span = w_bytes - 64;
+-            const size_t xs[8] = {0, span, span / 3, 0, span, (span * 2) / 3, 0, span};
++            const size_t xs[4] = {0, span, span >> 1, span};
+             uint64_t h = 0x243F6A8885A308D3ull;
+-            for (int s = 0; s < 8; ++s) {
++            for (int s = 0; s < 4; ++s) {
+               h = XXH3_64bits_withSeed(crudo_base + uint64_t(ys[s]) * fila_guest + x_off + xs[s], 64, h);
+             }
+-            bytes_leidos_bandas += 512;
++            bytes_leidos_bandas += 256;
+             return h;
+           }
+           bytes_leidos_bandas += size_t(y1 - y0) * w_bytes;
+@@ -1013,8 +1012,10 @@
+         }
+         if (textura.con_contenido && textura.banda_filas == tile_by && textura.banda_cols == tile_bx &&
+             textura.huellas_bandas.size() == n_tiles) {
+-          std::vector<uint64_t> nuevas(n_tiles);
+-          std::vector<uint8_t> sucias(n_tiles, 0);
++          static thread_local std::vector<uint64_t> nuevas;
++          static thread_local std::vector<uint8_t> sucias;
++          nuevas.resize(n_tiles);
++          sucias.assign(n_tiles, 0);
+           bool alguna = false;
+           for (uint32_t ty = 0; ty < n_filas; ++ty) {
+             for (uint32_t tx = 0; tx < n_cols; ++tx) {
+@@ -1047,7 +1048,8 @@
+           const bool expandir_565 = formato == 4;
+           const uint32_t bytes_host = expandir_565 ? 8u : tf.bytes;
+           const uint32_t bloques_x_host = (img_bandas.ancho + tf.bloque - 1) / tf.bloque;
+-          std::vector<Tramo> tramos;
++          static thread_local std::vector<Tramo> tramos;
++          tramos.clear();
+           size_t total_subida = 0;
+           for (uint32_t ty = 0; ty < n_filas; ++ty) {
+             const uint32_t y0 = ty * tile_by;
+@@ -1207,7 +1209,7 @@
+               dkCmdBufCopyBufferToImage(previos, &origen, &vista_mip, &rect, 0);
+             }
+           }
+-          textura.huellas_bandas = std::move(nuevas);
++          textura.huellas_bandas.assign(nuevas.begin(), nuevas.end());
+           if (con_mips) textura.huella_cruda = huella_mips;
+           textura.intervalo = min_intervalo;
+           textura.siguiente = fotograma_ + min_intervalo;
