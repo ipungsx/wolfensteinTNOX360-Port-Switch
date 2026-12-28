@@ -68,9 +68,9 @@ REXCVAR_DEFINE_BOOL(wtno_destellos, true, "WTNO", "Lens flares and glare (r_skip
 REXCVAR_DEFINE_BOOL(wtno_distorsion, true, "WTNO", "Heat/refraction distortion surfaces (r_skipDistortionSurfaces)");
 REXCVAR_DEFINE_BOOL(wtno_detalle, true, "WTNO", "Detail meshes (r_skipDetail)");
 REXCVAR_DEFINE_BOOL(wtno_tela, false, "WTNO", "Cloth simulation (r_skipCloth)");
-REXCVAR_DEFINE_INT32(wtno_job_threads, 3, "WTNO", "Engine job worker threads: 0=stock(6), 2-4 tuned for Switch 3 cores")
+REXCVAR_DEFINE_INT32(wtno_job_threads, 2, "WTNO", "Engine job worker threads: 0=stock(6), 2-4 tuned for Switch 3 cores")
     .range(0, 4);
-REXCVAR_DEFINE_INT32(wtno_vt_max_ppf, 4, "WTNO", "Virtual Texture max transcoded pages per frame (vt_maxPPF: 1..16)")
+REXCVAR_DEFINE_INT32(wtno_vt_max_ppf, 1, "WTNO", "Virtual Texture max transcoded pages per frame (vt_maxPPF: 1..16)")
     .range(1, 16);
 REXCVAR_DEFINE_INT32(wtno_max_voces, 24, "WTNO", "Max simultaneous audio emitter channels (s_maxEmitterChannels: 12..1024)")
     .range(12, 1024);
@@ -121,7 +121,7 @@ void AplicarPreset(int32_t preset) {
   static constexpr int32_t kFsr[] = {50, 0, 50, 75, 75};
   static constexpr int32_t kSombrasRes[] = {512, 768, 512, 384, 256};
   static constexpr int32_t kLod[] = {75, 100, 75, 75, 50};
-  static constexpr int32_t kVtPpf[] = {4, 16, 4, 2, 2};
+  static constexpr int32_t kVtPpf[] = {1, 16, 1, 1, 1};
   static constexpr int32_t kVoces[] = {24, 64, 24, 20, 16};
   const bool s = (preset == 1);
   const bool b = (preset <= 2);
@@ -262,11 +262,11 @@ std::vector<Fila>& Filas() {
                  },
                  false, false});
 
-    f.push_back({"VT PAGES/FRAME", "wtno_vt_max_ppf", {"2 (FAST)", "4 (BAL)", "8", "16 (STOCK)"},
-                 {"2", "4", "8", "16"},
-                 [] { return Cercano({2, 4, 8, 16}, REXCVAR_GET(wtno_vt_max_ppf)); },
+    f.push_back({"VT PAGES/FRAME", "wtno_vt_max_ppf", {"1 (SMOOTH)", "2 (FAST)", "4", "8", "16 (STOCK)"},
+                 {"1", "2", "4", "8", "16"},
+                 [] { return Cercano({1, 2, 4, 8, 16}, REXCVAR_GET(wtno_vt_max_ppf)); },
                  [](size_t i) {
-                   static constexpr int32_t kPpf[] = {2, 4, 8, 16};
+                   static constexpr int32_t kPpf[] = {1, 2, 4, 8, 16};
                    REXCVAR_SET(wtno_vt_max_ppf, kPpf[i]);
                    MarcarSucio();
                  },
