@@ -834,7 +834,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
             }
           }
           destinos_->Presentar(presenter_.get(), rex::x360::LeerTexturaSwap(registers_.data()), 1280, 720);
-          wtno::menu::SincronizarInvitado(memory_);
+          wtno::menu::SincronizarInvitado(memory_, frame_.draws >= 60);
           PaceFrame();
           if (REXCVAR_GET(switch_omitir_pedido)) {
             REXCVAR_SET(switch_omitir_pedido, false);

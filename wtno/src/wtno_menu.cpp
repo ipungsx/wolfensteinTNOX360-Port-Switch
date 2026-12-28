@@ -550,7 +550,7 @@ void Instalar() {
   REXLOG_INFO("wtno: menu de opciones con ZL + ZR + Menos");
 }
 
-void SincronizarInvitado(rex::memory::Memory* mem) {
+void SincronizarInvitado(rex::memory::Memory* mem, bool en_escena_3d) {
   if (!mem) return;
   g_invitado_sucio.store(false, std::memory_order_relaxed);
 
@@ -600,21 +600,19 @@ void SincronizarInvitado(rex::memory::Memory* mem) {
   if (const int32_t hilos = REXCVAR_GET(wtno_job_threads); hilos > 0) {
     EscribirCVar(mem, 0x835161B8u, hilos);                                         // jobs_numThreads
   }
-  // Open-area & intense-combat CPU optimizations (no graphics quality loss):
-  // vt_maxPPF (default 16 -> 4) throttles MegaTexture software transcoding on Switch's 3 cores.
-  const int32_t vt_ppf = std::clamp(REXCVAR_GET(wtno_vt_max_ppf), 1, 16);
-  EscribirCVar(mem, 0x834C8E80u, vt_ppf);                                          // vt_maxPPF (int)
-  EscribirCVarFloat(mem, 0x834C8E84u, float(vt_ppf));                              // vt_maxPPF (float)
-  // s_maxEmitterChannels (default 1024 -> 24) & s_reverb cut XMA/XAudio2 gunfire voice explosion.
-  const int32_t max_voces = std::clamp(REXCVAR_GET(wtno_max_voces), 12, 1024);
-  EscribirCVar(mem, 0x834D4F00u, max_voces);                                       // s_maxEmitterChannels (int)
-  EscribirCVarFloat(mem, 0x834D4F04u, float(max_voces));                           // s_maxEmitterChannels (float)
-  const int32_t reverb = REXCVAR_GET(wtno_audio_reverb) ? 1 : 0;
-  EscribirCVar(mem, 0x834D54A0u, reverb);                                          // s_reverb (int)
-  EscribirCVarFloat(mem, 0x834D54A4u, float(reverb));                              // s_reverb (float)
-  // g_decalCollision=0 keeps all bullet decals visible while skipping per-bullet Havok room-check traces.
-  EscribirCVar(mem, 0x8349E650u, 0);                                               // g_decalCollision (int)
-  EscribirCVarFloat(mem, 0x8349E654u, 0.0f);                                       // g_decalCollision (float)
+  // Open-area & intense-combat CPU optimizations: only active in 3D gameplay (en_escena_3d),
+  // kept at Xbox 360 stock during loading screens so initial VT pre-warm and audio init never stall.
+  if (en_escena_3d) {
+    EscribirCVar(mem, 0x834C8E80u, std::clamp(REXCVAR_GET(wtno_vt_max_ppf), 1, 16));    // vt_maxPPF
+    EscribirCVar(mem, 0x834D4F00u, std::clamp(REXCVAR_GET(wtno_max_voces), 12, 1024));  // s_maxEmitterChannels
+    EscribirCVar(mem, 0x834D54A0u, REXCVAR_GET(wtno_audio_reverb) ? 1 : 0);             // s_reverb
+    EscribirCVar(mem, 0x8349E650u, 0);                                                  // g_decalCollision
+  } else {
+    EscribirCVar(mem, 0x834C8E80u, 16);                                                 // vt_maxPPF (stock load)
+    EscribirCVar(mem, 0x834D4F00u, 48);                                                 // s_maxEmitterChannels
+    EscribirCVar(mem, 0x834D54A0u, 1);                                                  // s_reverb (stock load)
+    EscribirCVar(mem, 0x8349E650u, 1);                                                  // g_decalCollision
+  }
 }
 
 void MostrarAviso(std::vector<std::string> lineas, uint32_t segundos) {

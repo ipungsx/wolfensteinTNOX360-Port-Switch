@@ -25,7 +25,7 @@ void CargarOpciones();
 void Instalar();
 
 // Syncs menu graphics CVars and disables redundant GPU occlusion passes in guest memory (live, called on swap).
-void SincronizarInvitado(rex::memory::Memory* mem);
+void SincronizarInvitado(rex::memory::Memory* mem, bool en_escena_3d = false);
 
 // Shows a temporary overlay banner for `segundos` without spawning a detached thread (libnx has no pthread_detach).
 void MostrarAviso(std::vector<std::string> lineas, uint32_t segundos);
