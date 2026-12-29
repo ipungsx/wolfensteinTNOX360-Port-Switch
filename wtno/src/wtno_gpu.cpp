@@ -623,46 +623,57 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   int RingLoop() {
     uint32_t read = 0;
     uint32_t generation = 0;
+    // Producer position we have already inspected, even if the final packet was
+    // incomplete. read must stay at its header until all words arrive.
+    uint32_t observed = 0;
+    auto ready = [&] {
+      return !active_.load(std::memory_order_acquire) ||
+             write_pointer_.load(std::memory_order_acquire) != observed ||
+             ring_generation_.load(std::memory_order_acquire) != generation;
+    };
     while (active_.load(std::memory_order_acquire)) {
 #if WTNO_DEKO3D
       const bool hay_zpd = destinos_ && destinos_->CompletarZpd(false);
 #else
       const bool hay_zpd = false;
 #endif
-      bool despertado = false;
-      {
-        std::unique_lock<std::mutex> lock(ring_mutex_);
-        despertado = ring_cv_.wait_for(
-            lock, hay_zpd ? std::chrono::milliseconds(2) : std::chrono::milliseconds(4), [&] {
-              return !active_.load(std::memory_order_acquire) ||
-                     write_pointer_.load(std::memory_order_acquire) != read ||
-                     ring_generation_.load(std::memory_order_acquire) != generation;
-            });
+      if (!ready()) {
+        const auto idle_start = measure_swaps_ ? Clock::now() : Clock::time_point{};
+        bool woke;
+        {
+          std::unique_lock<std::mutex> lock(ring_mutex_);
+          // Recheck under lock to cover the producer racing us into sleep.
+          woke = ring_cv_.wait_for(lock, hay_zpd ? std::chrono::microseconds(500)
+                                                : std::chrono::microseconds(4000), ready);
+        }
+        if (measure_swaps_) phases_.idle += Clock::now() - idle_start;
+        if (!active_.load(std::memory_order_acquire)) break;
+        if (!woke) {
+#if WTNO_DEKO3D
+          // The producer may be blocked on a real occlusion result, including
+          // when the ring ends with a partial packet.
+          if (hay_zpd && destinos_) {
+            destinos_->CompletarZpd(true);
+            if (measure_swaps_) ++phases_.zpd_polls;
+          }
+#endif
+          Report();
+          continue;
+        }
       }
-      if (!active_.load(std::memory_order_acquire)) {
-        break;
-      }
+      if (!active_.load(std::memory_order_acquire)) break;
       Report();
       const uint32_t gen = ring_generation_.load(std::memory_order_acquire);
       if (gen != generation) {
         generation = gen;
         read = 0;  // InitializeRingBuffer leaves the read pointer at zero
       }
+      observed = write_pointer_.load(std::memory_order_acquire);
       const uint32_t base = ring_base_.load(std::memory_order_acquire);
       const uint32_t words = ring_words_.load(std::memory_order_acquire);
-      if (!base || !words) {
-        continue;
-      }
-      const uint32_t written = write_pointer_.load(std::memory_order_acquire) & (words - 1);
-      if (written == read) {
-#if WTNO_DEKO3D
-        // Ring idle with pending ZPD snapshots: submit open work so a synchronous guest spin unblocks.
-        if (hay_zpd && !despertado && destinos_) {
-          destinos_->CompletarZpd(true);
-        }
-#endif
-        continue;
-      }
+      if (!base || !words) continue;
+      const uint32_t written = observed & (words - 1);
+      if (written == read) continue;
       Reader reader;
       reader.base = memory_->TranslatePhysical(base);
       reader.mask = words - 1;
@@ -670,13 +681,16 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       reader.end = written;
       while (reader.Pending()) {
         if (!Packet(reader, 0)) {
+          if (measure_swaps_) ++phases_.partials;
           break;  // partial packet: the rest comes with the next CP_RB_WPTR
         }
       }
       read = reader.pos;
 #if WTNO_DEKO3D
       if (destinos_) {
+        const auto upload_start = measure_swaps_ ? Clock::now() : Clock::time_point{};
         destinos_->EsperarSubidas();
+        if (measure_swaps_) phases_.uploads += Clock::now() - upload_start;
         destinos_->CompletarZpd(false);
       }
 #endif
@@ -867,9 +881,13 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                           g_rampa[0][0], g_rampa[128][0], g_rampa[255][0]);
             }
           }
+          const auto present_start = measure_swaps_ ? Clock::now() : Clock::time_point{};
           destinos_->Presentar(presenter_.get(), rex::x360::LeerTexturaSwap(registers_.data()), 1280, 720);
+          if (measure_swaps_) phases_.present += Clock::now() - present_start;
           wtno::menu::SincronizarInvitado(memory_, gameplay_frame);
+          const auto pace_start = measure_swaps_ ? Clock::now() : Clock::time_point{};
           PaceFrame();
+          if (measure_swaps_) phases_.pace += Clock::now() - pace_start;
           if (REXCVAR_GET(switch_omitir_pedido)) {
             REXCVAR_SET(switch_omitir_pedido, false);
             skip_mode_ = ((skip_mode_ ? skip_mode_ : skip_resume_) + 1) % kSkipModes;
@@ -957,6 +975,10 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         const auto limit = start + kWaitRegMemMax;
         const auto yield_until = start + std::chrono::milliseconds(1);
         bool waited = false;
+#if WTNO_DEKO3D
+        bool poll_zpd = (info & 0x10) && destinos_;
+        auto next_zpd = start + std::chrono::microseconds(250);
+#endif
         for (;;) {
           if (!(info & 0x10) && poll == rex::graphics::XE_GPU_REG_COHER_STATUS_HOST &&
               (Register(poll) & UINT32_C(0x80000000))) {
@@ -966,7 +988,8 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
           if (Compare(info, value & mask, reference)) {
             break;
           }
-          if (Clock::now() >= limit || !active_.load(std::memory_order_acquire)) {
+          const auto now = Clock::now();
+          if (now >= limit || !active_.load(std::memory_order_acquire)) {
             if (waits_cut_short_++ == 0) {
               REXLOG_WARN("[gpu] WAIT_REG_MEM not met ({} {:08X} ref {:08X} mask {:08X}), going on",
                           (info & 0x10) ? "memory" : "register", poll, reference, mask);
@@ -974,9 +997,20 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
             break;
           }
           waited = true;
+#if WTNO_DEKO3D
+          // The ring thread itself retires real ZPD results into guest RAM.
+          // Waiting on that RAM without pumping the queue can hit the 200 ms
+          // safety timeout. Never synthesize a result or skip the comparison.
+          if (poll_zpd && now >= next_zpd) {
+            poll_zpd = destinos_->CompletarZpd(true);
+            if (measure_swaps_) ++phases_.zpd_polls;
+            next_zpd = now + std::chrono::microseconds(250);
+            continue;
+          }
+#endif
           // The first millisecond yielding instead of sleeping: a sleep on Horizon often lasts far longer than asked,
           // and the game's main thread waits on the GPU fences behind this wait (D3D BlockOnFence in its profile).
-          if (Clock::now() < yield_until) {
+          if (now < yield_until) {
             rex::thread::MaybeYield();
           } else {
             rex::thread::Sleep(std::chrono::microseconds(100));
@@ -984,7 +1018,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         }
         if (waited) {
           ++reg_mem_waits_;
-          reg_mem_wait_ns_ += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+          const auto elapsed = Clock::now() - start;
+          reg_mem_wait_ns_ += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+          if (measure_swaps_) phases_.reg_mem += elapsed;
         }
         break;
       }
@@ -1162,7 +1198,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         // A copy-mode draw is a resolve and/or a clear.
         if (rex::x360::EsCopia(registers_.data())) {
           FlushDeferredClears(false);  // a copy reads what the clear left: done whole first
-          ResolveCatalog();
+          if (telemetry_) ResolveCatalog();
           FrameTraceCopy();
           if (draw_tracing_ && draw_trace_n_ < draw_trace_cap_) {
             namespace g = rex::graphics;
@@ -1194,12 +1230,25 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         const uint32_t words = data.Read() & 0xFFFF;
         const uint32_t type = address_type & 0x3;
         if (type > 1 || !words) break;
-        const uint8_t* source = memory_->TranslatePhysical(address_type & ~uint32_t(0x3));
+        const uint32_t physical = address_type & ~uint32_t(0x3);
+        const uint8_t* source = memory_->TranslatePhysical(physical);
+        // Only a PS consumes just the identified entry. VS fetch decoding
+        // and IM_LOAD_IMMEDIATE still require their original full copy.
+        if (type == 1 && words > 3) {
+          if (const auto* cached = wtno::shaders::Global().PixelValidado(physical, source, words)) {
+            ps_ = cached;
+            if (measure_swaps_) {
+              ++phases_.ps_hits;
+              phases_.ps_words_saved += words - 3;
+            }
+            break;
+          }
+        }
         microcode_.resize(words);
         for (uint32_t i = 0; i < words; ++i) {
           microcode_[i] = rex::memory::load_and_swap<uint32_t>(source + size_t(i) * 4);
         }
-        ShaderLoaded(type, address_type & ~uint32_t(0x3));
+        ShaderLoaded(type, physical);
         break;
       }
       case xenos::PM4_IM_LOAD_IMMEDIATE: {
@@ -2124,12 +2173,31 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   std::array<int64_t, 300> perf_ns_{};
   size_t perf_count_ = 0;
   unsigned perf_3d_ = 0;
+  unsigned phase_3d_ = 0;
+  int64_t phase_ns_ = 0;
   void MeasureSwapInterval(Clock::time_point now) {
     const auto prev = last_perf_swap_;
     last_perf_swap_ = now;
-    if (prev == Clock::time_point{}) return;
+    if (prev == Clock::time_point{}) {
+      phases_ = {};
+      return;
+    }
     perf_ns_[perf_count_++] = std::chrono::duration_cast<std::chrono::nanoseconds>(now - prev).count();
     if (frame_.draws >= 60) ++perf_3d_;
+    // Short enough for a 10-20 s combat clip even at low frame rates.
+    phase_ns_ += perf_ns_[perf_count_ - 1];
+    phase_3d_ += frame_.draws >= 60;
+    if (perf_count_ % 60 == 0) {
+      const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count() / 60; };
+      REXLOG_INFO("[wtno-perf] n=60 draws_ge60={} mean_ms={:.2f} ring_idle_ms={:.2f} uploads_ms={:.2f} "
+                  "present_ms={:.2f} pace_ms={:.2f} reg_mem_ms={:.2f} partials={} zpd_polls={} "
+                  "ps_hits={} ps_words_saved={}", phase_3d_, phase_ns_ / 60e6, ms(phases_.idle),
+                  ms(phases_.uploads), ms(phases_.present), ms(phases_.pace), ms(phases_.reg_mem),
+                  phases_.partials, phases_.zpd_polls, phases_.ps_hits, phases_.ps_words_saved);
+      phases_ = {};
+      phase_ns_ = 0;
+      phase_3d_ = 0;
+    }
     if (perf_count_ != perf_ns_.size()) return;
     std::sort(perf_ns_.begin(), perf_ns_.end());
     int64_t sum = 0;
@@ -2414,6 +2482,14 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   rex::system::object_ref<rex::system::XHostThread> ring_thread_;
   rex::system::object_ref<rex::system::XHostThread> vblank_thread_;
 
+  // Elapsed times on the ring thread (including preemption), not GPU timestamps.
+  struct RingPhases {
+    Clock::duration idle{}, uploads{}, present{}, pace{}, reg_mem{};
+    uint64_t partials = 0, zpd_polls = 0, ps_hits = 0, ps_words_saved = 0;
+  };
+  bool measure_swaps_ = false;
+  RingPhases phases_{};
+
   // Only the ring thread touches these.
 #if WTNO_DEKO3D
   std::vector<uint32_t> microcode_;     // the last IM_LOAD, host byte order
@@ -2457,7 +2533,6 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   uint32_t auto_captures_ = 0, auto_dumps_ = 0;
   uint64_t depth_greater_ = 0, depth_less_ = 0, clears_ = 0, clears_logged_ = 0, msaa_draws_ = 0;
   FrameState frame_;
-  bool measure_swaps_ = false;
   bool telemetry_ = false;
   bool hide_glow_ = false;  // sin_resplandor.flag
   std::array<uint64_t, 8> index_orders_{};

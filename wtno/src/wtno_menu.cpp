@@ -409,7 +409,8 @@ void Pintar(Estado& e) {
 
   std::vector<std::string> lineas;
   char cabecera[96];
-  std::snprintf(cabecera, sizeof(cabecera), "\x02WOLFENSTEIN: THE NEW ORDER - GRAPHICS (%zu/%zu)", e.fila + 1, total);
+  std::snprintf(cabecera, sizeof(cabecera), "\x02WTNO %s [%s] - GRAPHICS (%zu/%zu)",
+                WTNO_VERSION, WTNO_COMMIT, e.fila + 1, total);
   lineas.push_back(cabecera);
   lineas.push_back(e.desplazamiento > 0 ? "\x03  ^ MORE ABOVE ^" : "");
   for (size_t i = e.desplazamiento; i < fin; ++i) {

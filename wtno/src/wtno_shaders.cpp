@@ -216,6 +216,18 @@ struct Biblioteca::Datos {
   std::unordered_map<uint64_t, const EntradaShader*> por_microcodigo;  // step 3 results, nullptr included
   std::vector<uint32_t> temporal;
   Estadisticas estadisticas;
+  // Caller holds mutex. Keep the same four-way lookup for full copies and
+  // direct reads so RegistrarObjeto invalidates both paths at once.
+  const EntradaShader* BuscarValidada(bool vertices, uint32_t fisica, uint32_t n,
+                                      uint32_t primera, uint32_t media, uint32_t ultima) const {
+    if (auto it = validadas.find(fisica & 0x1FFFFFFF); it != validadas.end()) {
+      for (const Validada& v : it->second.entradas) {
+        if (v.entrada && v.vertices == vertices && v.palabras == n &&
+            v.primera == primera && v.media == media && v.ultima == ultima) return v.entrada;
+      }
+    }
+    return nullptr;
+  }
   uint32_t avisos_objetos = 0, avisos_cargas = 0, avisos_direccion = 0, avisos_parecido = 0;
 };
 
@@ -339,6 +351,21 @@ void Biblioteca::RegistrarObjeto(rex::memory::Memory* memoria, uint32_t objeto, 
   }
 }
 
+const EntradaShader* Biblioteca::PixelValidado(uint32_t fisica, const uint8_t* source, uint32_t words) {
+  Datos& d = *datos_;
+  if (!d.cargada || !fisica || !words) return nullptr;
+  const auto read = [source](uint32_t i) {
+    return rex::memory::load_and_swap<uint32_t>(source + size_t(i) * 4);
+  };
+  std::lock_guard<std::mutex> lock(d.mutex);
+  const auto* e = d.BuscarValidada(false, fisica, words, read(0), read(words / 2), read(words - 1));
+  if (e) {
+    ++d.estadisticas.cargas;
+    ++d.estadisticas.por_direccion;
+  }
+  return e;
+}
+
 const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
                                              std::span<const uint32_t> microcodigo) {
   Datos& d = *datos_;
@@ -360,14 +387,10 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
     cache.siguiente = uint8_t((cache.siguiente + 1) & 3);
   };
   if (fisica && n) {
-    if (auto it = d.validadas.find(phys); it != d.validadas.end()) {
-      for (const Datos::Validada& v : it->second.entradas) {
-        if (v.entrada && v.vertices == vertices && v.palabras == uint32_t(n) && v.primera == microcodigo[0] &&
-            v.media == microcodigo[n / 2] && v.ultima == microcodigo[n - 1]) {
-          ++d.estadisticas.por_direccion;
-          return v.entrada;
-        }
-      }
+    if (const auto* e = d.BuscarValidada(vertices, fisica, uint32_t(n), microcodigo[0],
+                                          microcodigo[n / 2], microcodigo[n - 1])) {
+      ++d.estadisticas.por_direccion;
+      return e;
     }
   }
   const uint64_t huella = Huella(vertices, microcodigo);

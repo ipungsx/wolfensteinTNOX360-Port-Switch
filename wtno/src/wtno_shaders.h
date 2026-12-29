@@ -63,6 +63,9 @@ class Biblioteca {
   // microcode in host byte order. nullptr if no step identifies it. Ring thread.
   const rex::x360::EntradaShader* Identificar(bool vertices, uint32_t fisica, std::span<const uint32_t> microcodigo);
 
+  // Validated IM_LOAD pixel shaders need no full host-order copy. On a miss call Identificar.
+  const rex::x360::EntradaShader* PixelValidado(uint32_t fisica, const uint8_t* source, uint32_t words);
+
   Estadisticas estadisticas() const;
 
  private:

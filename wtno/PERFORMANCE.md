@@ -1,6 +1,9 @@
 # Render-path performance testing
 
-This branch targets the CPU cost of VT updates and command processing in v0.5.2.
+Version 0.5.3 on this branch targets the CPU cost of command processing, virtual
+texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
+shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
+after switching commits to refresh the Git ID in a cached build.
 Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
 There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
 decal collision, mip selection or the frequency of texture checks.
@@ -23,14 +26,18 @@ decal collision, mip selection or the frequency of texture checks.
 
 ## Verification
 
-After the SDK patches have been applied, run the following from the repository root
-with a host C++20 compiler. Set REXSDK_DIR to use a separate patched SDK.
+Run the first two tests from the repository root with a host C++23 compiler.
+They use deterministic stand-ins for ring wakeups, query completion and shader
+registration, and a scalar audio reference. The last test requires the patched SDK.
+Set REXSDK_DIR to use a separate patched SDK.
 
 ~~~sh
+CXX=g++ python3 wtno/tools/test_ring_progress.py
+CXX=g++ python3 wtno/tools/test_voice_mix.py
 CXX=g++ python3 wtno/tools/test_render_paths.py
 ~~~
 
-The host test extracts the conversion, dirty strip builder, register batch and
+The last test extracts the conversion, dirty strip builder, register batch and
 profile logic. It uses a simulated register file and guest CVar sink. It cannot
 validate the Switch GPU, texture residency in the game, or actual displayed FPS.
 
@@ -40,7 +47,21 @@ Create an empty wtno_perf.flag beside the NRO before launch. Leave telemetria.fl
 absent for timings. Look for [wtno-perf] in the INFO log. Remove the flag and
 restart after testing. Per-draw format histograms now run only with full telemetry.
 
-Each record covers 300 consecutive swap intervals on the ring thread, including pacing.
+Every 60 swaps, mean_ms is the mean interval. The other times are mean wall
+times per swap spent waiting for command data (ring_idle_ms), waiting for uploads
+(uploads_ms), presenting (present_ms), pacing (pace_ms) and waiting inside a PM4
+register or memory poll (reg_mem_ms). Preemption can increase any of these.
+The remaining time includes packet decoding, draw submission and other ring work.
+
+- High ring_idle_ms suggests looking at the game threads feeding the ring. It
+  can also include time waiting for occlusion results. Check partials (incomplete
+  packet encounters) and zpd_polls (forced completion checks, not actual submits).
+- High uploads_ms or present_ms points to a renderer wait. Compare the same
+  camera path twice before drawing conclusions about streaming.
+- ps_hits and ps_words_saved count cached pixel shader loads and avoided word
+  conversions per window. They do not measure GPU execution time.
+
+A separate record covers 300 consecutive swap intervals on the ring thread, including pacing.
 Check swaps_s, p95_ms, p99_ms, max_ms and over25ms. draws_ge60 counts frames
 classified as gameplay. A 25 ms interval corresponds to 40 swaps/s, 16.67 ms to 60.
 These are submission intervals. Check display cadence separately on real hardware.

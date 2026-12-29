@@ -291,49 +291,55 @@ extern "C" REX_FUNC(sub_82F60D98) {
   for (uint32_t k = 0; k < mat_len; ++k) {
     mat[k] = LoadBeF32(base, mat_addr + k * 4);
   }
-  if (dmat_addr == 0) {
-    for (uint32_t fr = 0; fr < frames; ++fr, src += in_ch * 4, dst += out_ch * 4) {
-      float in_s[8];
-      for (uint32_t i = 0; i < in_ch; ++i) {
-        in_s[i] = LoadBeF32(base, src + i * 4);
-      }
-      for (uint32_t o = 0; o < out_ch; ++o) {
-        const float* row = mat + o * in_ch;
-        float sum = row[0] * in_s[0];
-        for (uint32_t i = 1; i < in_ch; ++i) {
-          sum = std::fmaf(in_s[i], row[i], sum);
-        }
-        if (accum) {
-          sum += LoadBeF32(base, dst + o * 4);
-        }
-        StoreBeF32(base, dst + o * 4, sum);
-      }
-    }
-  } else {
-    float dmat[64];
+  float dmat[64];
+  if (dmat_addr) {
     for (uint32_t k = 0; k < mat_len; ++k) {
       dmat[k] = LoadBeF32(base, dmat_addr + k * 4);
     }
-    for (uint32_t fr = 0; fr < frames; ++fr, src += in_ch * 4, dst += out_ch * 4) {
-      const float ff = float(fr);
+  }
+
+  // Give the compiler fixed loop bounds for mono/stereo voices mixed to
+  // 5.1. Preserve the original sample order, FMA order and in-place reads.
+  auto mix = [&]<uint32_t Inputs, uint32_t Outputs, bool Ramp>() {
+    const uint32_t inputs = Inputs ? Inputs : in_ch;
+    const uint32_t outputs = Outputs ? Outputs : out_ch;
+    for (uint32_t fr = 0; fr < frames; ++fr, src += inputs * 4, dst += outputs * 4) {
       float in_s[8];
-      for (uint32_t i = 0; i < in_ch; ++i) {
+      for (uint32_t i = 0; i < inputs; ++i) {
         in_s[i] = LoadBeF32(base, src + i * 4);
       }
-      for (uint32_t o = 0; o < out_ch; ++o) {
-        const float* row = mat + o * in_ch;
-        const float* drow = dmat + o * in_ch;
-        float sum = std::fmaf(drow[0], ff, row[0]) * in_s[0];
-        for (uint32_t i = 1; i < in_ch; ++i) {
-          sum = std::fmaf(std::fmaf(drow[i], ff, row[i]), in_s[i], sum);
+      auto gain = [&](uint32_t k) {
+        if constexpr (Ramp) return std::fmaf(dmat[k], float(fr), mat[k]);
+        return mat[k];
+      };
+      for (uint32_t o = 0; o < outputs; ++o) {
+        const uint32_t row = o * inputs;
+        float sum = gain(row) * in_s[0];
+        // A specialized mono row has no intervening loop. Round the
+        // product before adding the previous output, as in the generic mixer.
+        if constexpr (Inputs == 1) {
+#if __has_builtin(__builtin_assoc_barrier)
+          sum = __builtin_assoc_barrier(sum);
+#else
+          volatile float rounded = sum;
+          sum = rounded;
+#endif
         }
-        if (accum) {
-          sum += LoadBeF32(base, dst + o * 4);
+        for (uint32_t i = 1; i < inputs; ++i) {
+          sum = std::fmaf(in_s[i], gain(row + i), sum);
         }
+        if (accum) sum += LoadBeF32(base, dst + o * 4);
         StoreBeF32(base, dst + o * 4, sum);
       }
     }
-  }
+  };
+  auto dispatch = [&]<uint32_t Inputs, uint32_t Outputs>() {
+    if (dmat_addr) mix.template operator()<Inputs, Outputs, true>();
+    else mix.template operator()<Inputs, Outputs, false>();
+  };
+  if (out_ch == 6 && in_ch == 1) dispatch.operator()<1, 6>();
+  else if (out_ch == 6 && in_ch == 2) dispatch.operator()<2, 6>();
+  else dispatch.operator()<0, 0>();
 }
 
 // Native ARM64 NEON XAudio2 diagonal volume matrix mixer (sub_82F62C70).
