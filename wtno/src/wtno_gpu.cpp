@@ -329,6 +329,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       // (A release build ignores it: CMakeLists.txt, WTNO_DEPURACION.)
       telemetry_ = WTNO_DEPURACION && std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "telemetria.flag", ec);
       const auto folder = rex::filesystem::GetExecutableFolder() / "logs" / "rex";
+      measure_swaps_ = std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "wtno_perf.flag", ec);
       const auto stack_flag = folder / "perfil_pilas.flag";
       if (telemetry_ && REXCVAR_GET(wtno_perfil_pilas)) {
         std::filesystem::create_directories(folder, ec);
@@ -506,6 +507,33 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         GuestSeesGpuProgress();
       }
     }
+  }
+
+  // Only contiguous packets wholly inside one constant bank can bypass WriteRegister.
+  // Count every changed word, preserving generation IDs even on repeated values.
+  void WriteRange(uint32_t index, uint32_t words, Reader& data) {
+#if WTNO_DEKO3D
+    if (words >= 4 && index >= 0x4000 && index < 0x48C0 &&
+        (!data.mask || words <= data.mask + 1 - data.pos)) {
+      const uint32_t end = index < 0x4400 ? 0x4400 : index < 0x4800 ? 0x4800 : 0x48C0;
+      if (words <= end - index) {
+        const uint8_t* src = data.base + size_t(data.pos) * 4;
+        uint32_t* dst = registers_.data() + index;
+        uint32_t changes = 0;
+        for (uint32_t i = 0; i < words; ++i) {
+          const uint32_t value = rex::memory::load_and_swap<uint32_t>(src + size_t(i) * 4);
+          changes += dst[i] != value;
+          dst[i] = value;
+        }
+        if (index < 0x4400) generacion_constantes_vs_ += changes;
+        else if (index < 0x4800) generacion_constantes_ps_ += changes;
+        else generacion_fetch_ += changes;
+        data.Skip(words);
+        return;
+      }
+    }
+#endif
+    for (uint32_t i = 0; i < words; ++i) WriteRegister(index + i, data.Read());
   }
 
   // The guest can see the GPU move on (a fence value written to memory, a scratch register mirrored, an interrupt):
@@ -688,39 +716,41 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                 s.cargas, s.por_direccion, s.direccion_rechazada, s.por_aprendizaje, s.por_microcodigo,
                 s.por_parecido, s.desconocidas,
                 s.objetos, s.objetos_sin_entrada, s.objetos_sin_direccion);
-    // What the draws sent to the renderer target and draw (ColorRenderTargetFormat of each written color
-    // target, DepthRenderTargetFormat when depth is on, primitive type): the formats it does not handle yet show
-    // up here with how many draws they cost.
-    std::string formats;
-    for (uint32_t f = 0; f < 16; ++f) {
-      if (color_formats_[f]) formats += fmt::format(" c{}:{}", f, color_formats_[f]);
-    }
-    for (uint32_t f = 0; f < 2; ++f) {
-      if (depth_formats_[f]) formats += fmt::format(" z{}:{}", f, depth_formats_[f]);
-    }
-    std::string primitives;
-    for (uint32_t t = 0; t < 32; ++t) {
-      if (primitive_types_[t]) primitives += fmt::format(" {}:{}", t, primitive_types_[t]);
-    }
-    std::string orders;
-    static constexpr const char* kOrder[4] = {"none", "8in16", "8in32", "16in32"};
-    for (uint32_t k = 0; k < 8; ++k) {
-      if (index_orders_[k]) orders += fmt::format(" {}-bit {}:{}", k < 4 ? 16 : 32, kOrder[k & 3], index_orders_[k]);
-    }
-    index_orders_ = {};
+    if (telemetry_) {
+      // What the draws sent to the renderer target and draw (ColorRenderTargetFormat of each written color
+      // target, DepthRenderTargetFormat when depth is on, primitive type): the formats it does not handle yet show
+      // up here with how many draws they cost.
+      std::string formats;
+      for (uint32_t f = 0; f < 16; ++f) {
+        if (color_formats_[f]) formats += fmt::format(" c{}:{}", f, color_formats_[f]);
+      }
+      for (uint32_t f = 0; f < 2; ++f) {
+        if (depth_formats_[f]) formats += fmt::format(" z{}:{}", f, depth_formats_[f]);
+      }
+      std::string primitives;
+      for (uint32_t t = 0; t < 32; ++t) {
+        if (primitive_types_[t]) primitives += fmt::format(" {}:{}", t, primitive_types_[t]);
+      }
+      std::string orders;
+      static constexpr const char* kOrder[4] = {"none", "8in16", "8in32", "16in32"};
+      for (uint32_t k = 0; k < 8; ++k) {
+        if (index_orders_[k]) orders += fmt::format(" {}-bit {}:{}", k < 4 ? 16 : 32, kOrder[k & 3], index_orders_[k]);
+      }
+      index_orders_ = {};
 #if WTNO_DEKO3D
-    const uint32_t syncs = rex::x360::g_sincronizaciones_anillo.load(std::memory_order_relaxed);
-    const uint32_t syncs_interval = syncs - syncs_reported_;
-    syncs_reported_ = syncs;
+      const uint32_t syncs = rex::x360::g_sincronizaciones_anillo.load(std::memory_order_relaxed);
+      const uint32_t syncs_interval = syncs - syncs_reported_;
+      syncs_reported_ = syncs;
 #else
-    const uint32_t syncs_interval = 0;
+      const uint32_t syncs_interval = 0;
 #endif
-    REXLOG_INFO("[gpu] draw targets:{}; primitive types:{}; indices:{}; {} emulated clears, {} multisampled draws drawn "
-                "at 1x; {} guest-visible GPU progress points (renderer copies forgotten)", formats, primitives, orders,
-                clears_, msaa_draws_, syncs_interval);
-    color_formats_ = {};
-    depth_formats_ = {};
-    primitive_types_ = {};
+      REXLOG_INFO("[gpu] draw targets:{}; primitive types:{}; indices:{}; {} emulated clears, {} multisampled draws drawn "
+                  "at 1x; {} guest-visible GPU progress points (renderer copies forgotten)", formats, primitives, orders,
+                  clears_, msaa_draws_, syncs_interval);
+      color_formats_ = {};
+      depth_formats_ = {};
+      primitive_types_ = {};
+    }
     uint64_t dibujados = 0, rechazados = 0;
     if (destinos_) {
       const rex::x360::EstadisticasDibujos e = destinos_->EstadisticasDeDibujos();
@@ -772,8 +802,10 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       case 0: {
         const uint32_t index = packet & 0x7FFF;
         const bool one_register = (packet >> 15) & 0x1;
-        for (uint32_t i = 0; i < count; ++i) {
-          WriteRegister(one_register ? index : index + i, data.Read());
+        if (one_register) {
+          for (uint32_t i = 0; i < count; ++i) WriteRegister(index, data.Read());
+        } else {
+          WriteRange(index, count, data);
         }
         break;
       }
@@ -813,9 +845,11 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         }
         break;
       }
-      case xenos::PM4_XE_SWAP:
+      case xenos::PM4_XE_SWAP: {
         FlushDeferredClears(false);
 #if WTNO_DEKO3D
+        // Snapshot before FrameTraceSwap clears the completed frame.
+        const bool gameplay_frame = frame_.draws >= 60;
         FrameTraceSwap();
 #endif
         // VdSwap writes "SWAP", the frontbuffer's physical address and its size. The renderer presents whatever is
@@ -834,7 +868,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
             }
           }
           destinos_->Presentar(presenter_.get(), rex::x360::LeerTexturaSwap(registers_.data()), 1280, 720);
-          wtno::menu::SincronizarInvitado(memory_, frame_.draws >= 60);
+          wtno::menu::SincronizarInvitado(memory_, gameplay_frame);
           PaceFrame();
           if (REXCVAR_GET(switch_omitir_pedido)) {
             REXCVAR_SET(switch_omitir_pedido, false);
@@ -898,6 +932,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
           }
         }
         break;
+      }
       case xenos::PM4_INDIRECT_BUFFER:
       case xenos::PM4_INDIRECT_BUFFER_PFD: {
         if (count < 2) break;
@@ -1036,9 +1071,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         const uint32_t base = ConstantBase(type_index);
         if (base != UINT32_MAX) {
           const uint32_t index = base + (type_index & 0x7FF);
-          for (uint32_t i = 1; i < count; ++i) {
-            WriteRegister(index + i - 1, data.Read());
-          }
+          WriteRange(index, count - 1, data);
         }
         break;
       }
@@ -1047,9 +1080,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         // First word: the register index; the rest is written consecutively.
         if (count < 1) break;
         const uint32_t index = data.Read() & 0xFFFF;
-        for (uint32_t i = 1; i < count; ++i) {
-          WriteRegister(index + i - 1, data.Read());
-        }
+        WriteRange(index, count - 1, data);
         break;
       }
       case xenos::PM4_LOAD_ALU_CONSTANT: {
@@ -1062,9 +1093,8 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         if (base != UINT32_MAX) {
           const uint8_t* source = memory_->TranslatePhysical(address);
           const uint32_t index = base + (type_index & 0x7FF);
-          for (uint32_t i = 0; i < n; ++i) {
-            WriteRegister(index + i, rex::memory::load_and_swap<uint32_t>(source + size_t(i) * 4));
-          }
+          Reader constants{source, 0, 0, n};
+          WriteRange(index, n, constants);
         }
         break;
       }
@@ -1399,11 +1429,12 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       const uint64_t mkey = (UINT64_C(1) << 62) ^ (uint64_t(mode) << 56) ^ (uint64_t(msaa) << 52) ^
                             (uint64_t(c0 & 0xFFFF) << 36) ^ (uint64_t(z & 0xFFF) << 24) ^ (uint64_t(mask_v) << 8) ^
                             (initiator >> 16);
-      LogMissingRender(mkey,
-                       fmt::format("unhandled_d3d_rect prim={} n={} c0={:03X}/f{} z={:03X} mask={:04X} colorctl={:08X} "
-                                   "depthctl={:08X} mode={} pitch={} msaa={}",
-                                   initiator & 0x3F, initiator >> 16, c0 & 0xFFF, (c0 >> 16) & 0xF, z & 0xFFF, mask_v,
-                                   cctl, dctl, mode, pitch_v, msaa));
+      LogMissingRender(mkey, [&] {
+        return fmt::format("unhandled_d3d_rect prim={} n={} c0={:03X}/f{} z={:03X} mask={:04X} colorctl={:08X} "
+                    "depthctl={:08X} mode={} pitch={} msaa={}",
+                    initiator & 0x3F, initiator >> 16, c0 & 0xFFF, (c0 >> 16) & 0xF, z & 0xFFF, mask_v,
+                    cctl, dctl, mode, pitch_v, msaa);
+      });
     }
     FlushDeferredClears(true);  // a clear waiting for this draw: inside its scissor box
     if (!vs_ && EsVsD3DNulo(vs_microcode_)) {
@@ -1435,22 +1466,24 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                       ps_ ? int(ps_->numero) : -1);
         }
       }
-      LogMissingRender(key ^ UINT64_C(0x5653000000000000),
-                       fmt::format("missing_vs hash={:016X} words={} prim={} n={} c0={:08X} pitch={} msaa={} ps={}",
-                                   key, vs_microcode_.size(), initiator & 0x3F, initiator >> 16,
-                                   Register(g::XE_GPU_REG_RB_COLOR_INFO),
-                                   Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, msaa,
-                                   ps_ ? int(ps_->numero) : -1));
+      LogMissingRender(key ^ UINT64_C(0x5653000000000000), [&] {
+        return fmt::format("missing_vs hash={:016X} words={} prim={} n={} c0={:08X} pitch={} msaa={} ps={}",
+                    key, vs_microcode_.size(), initiator & 0x3F, initiator >> 16,
+                    Register(g::XE_GPU_REG_RB_COLOR_INFO),
+                    Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, msaa,
+                    ps_ ? int(ps_->numero) : -1);
+      });
       if (draw_tracing_) DrawTraceLine(false, "no VS");
       return;
     }
     if (!ps_ && !depth_only) {
       ++sin_ps_;
       const uint64_t mkey = (UINT64_C(2) << 62) ^ (uint64_t(vs_->numero) << 16) ^ (initiator & 0x3F);
-      LogMissingRender(mkey,
-                       fmt::format("missing_ps vs={} prim={} n={} c0={:08X} pitch={} msaa={}", vs_->numero,
-                                   initiator & 0x3F, initiator >> 16, Register(g::XE_GPU_REG_RB_COLOR_INFO),
-                                   Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, msaa));
+      LogMissingRender(mkey, [&] {
+        return fmt::format("missing_ps vs={} prim={} n={} c0={:08X} pitch={} msaa={}", vs_->numero,
+                    initiator & 0x3F, initiator >> 16, Register(g::XE_GPU_REG_RB_COLOR_INFO),
+                    Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, msaa);
+      });
       return;
     }
     if (ps_ && int(ps_->numero) == REXCVAR_GET(wtno_sonda_ps)) SondaLuz();
@@ -1473,26 +1506,28 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       }
       if (hide_glow_) return;
     }
-    // Diagnostics (Report): formats and primitive types of what is sent.
-    const uint32_t mask = Register(rex::graphics::XE_GPU_REG_RB_COLOR_MASK);
-    static constexpr uint32_t kColorInfo[4] = {
-        rex::graphics::XE_GPU_REG_RB_COLOR_INFO, rex::graphics::XE_GPU_REG_RB_COLOR1_INFO,
-        rex::graphics::XE_GPU_REG_RB_COLOR2_INFO, rex::graphics::XE_GPU_REG_RB_COLOR3_INFO};
-    for (uint32_t i = 0; i < 4 && ps_ && !depth_only; ++i) {
-      if (((mask >> (i * 4)) & 0xF) && ((ps_->salidas >> i) & 0x1)) {
-        ++color_formats_[(Register(kColorInfo[i]) >> 16) & 0xF];
+    if (telemetry_) {
+      // Diagnostics (Report): formats and primitive types of what is sent.
+      const uint32_t mask = Register(rex::graphics::XE_GPU_REG_RB_COLOR_MASK);
+      static constexpr uint32_t kColorInfo[4] = {
+          rex::graphics::XE_GPU_REG_RB_COLOR_INFO, rex::graphics::XE_GPU_REG_RB_COLOR1_INFO,
+          rex::graphics::XE_GPU_REG_RB_COLOR2_INFO, rex::graphics::XE_GPU_REG_RB_COLOR3_INFO};
+      for (uint32_t i = 0; i < 4 && ps_ && !depth_only; ++i) {
+        if (((mask >> (i * 4)) & 0xF) && ((ps_->salidas >> i) & 0x1)) {
+          ++color_formats_[(Register(kColorInfo[i]) >> 16) & 0xF];
+        }
       }
-    }
-    if (Register(rex::graphics::XE_GPU_REG_RB_DEPTHCONTROL) & 0x6) {  // Z test or Z write
-      ++depth_formats_[(Register(rex::graphics::XE_GPU_REG_RB_DEPTH_INFO) >> 16) & 0x1];
-    }
-    ++primitive_types_[Register(rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR) & 0x1F];
-    {
-      // Indexed draws by index size and byte order (VGT_DMA_SIZE bits 30-31): 16-bit indices in k8in32 or k16in32
-      // were read unswapped by the SDK.
-      const uint32_t init = Register(rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR);
-      if (((init >> 6) & 0x3) == 0) {  // source select: DMA (an index buffer)
-        ++index_orders_[((init >> 11) & 0x1) * 4 + (Register(rex::graphics::XE_GPU_REG_VGT_DMA_SIZE) >> 30)];
+      if (Register(rex::graphics::XE_GPU_REG_RB_DEPTHCONTROL) & 0x6) {  // Z test or Z write
+        ++depth_formats_[(Register(rex::graphics::XE_GPU_REG_RB_DEPTH_INFO) >> 16) & 0x1];
+      }
+      ++primitive_types_[Register(rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR) & 0x1F];
+      {
+        // Indexed draws by index size and byte order (VGT_DMA_SIZE bits 30-31): 16-bit indices in k8in32 or k16in32
+        // were read unswapped by the SDK.
+        const uint32_t init = Register(rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR);
+        if (((init >> 6) & 0x3) == 0) {  // source select: DMA (an index buffer)
+          ++index_orders_[((init >> 11) & 0x1) * 4 + (Register(rex::graphics::XE_GPU_REG_VGT_DMA_SIZE) >> 30)];
+        }
       }
     }
 
@@ -2084,8 +2119,35 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
   static constexpr uint32_t kTraceMaxLines = 400;
 
+  // Diagnostic only. Ring swap intervals include pacing and presentation waits.
+  Clock::time_point last_perf_swap_{};
+  std::array<int64_t, 300> perf_ns_{};
+  size_t perf_count_ = 0;
+  unsigned perf_3d_ = 0;
+  void MeasureSwapInterval(Clock::time_point now) {
+    const auto prev = last_perf_swap_;
+    last_perf_swap_ = now;
+    if (prev == Clock::time_point{}) return;
+    perf_ns_[perf_count_++] = std::chrono::duration_cast<std::chrono::nanoseconds>(now - prev).count();
+    if (frame_.draws >= 60) ++perf_3d_;
+    if (perf_count_ != perf_ns_.size()) return;
+    std::sort(perf_ns_.begin(), perf_ns_.end());
+    int64_t sum = 0;
+    unsigned slow = 0;
+    for (const auto ns : perf_ns_) {
+      sum += ns;
+      slow += ns > 25000000;
+    }
+    REXLOG_INFO("[wtno-perf] n=300 draws_ge60={} swaps_s={:.2f} p50_ms={:.3f} p95_ms={:.3f} "
+                "p99_ms={:.3f} max_ms={:.3f} over25ms={}", perf_3d_, 300.0e9 / std::max<int64_t>(sum, 1),
+                perf_ns_[149] / 1e6, perf_ns_[284] / 1e6, perf_ns_[296] / 1e6, perf_ns_[299] / 1e6, slow);
+    perf_count_ = 0;
+    perf_3d_ = 0;
+  }
+
   void FrameTraceSwap() {
     const auto now = Clock::now();
+    if (measure_swaps_) MeasureSwapInterval(now);
     if (tracing_) {
       FrameTraceClosePass();
       REXLOG_INFO("[frame] end: {} geometry draws, {} predicated packets skipped, {} passes, swap frontbuffer "
@@ -2395,6 +2457,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   uint32_t auto_captures_ = 0, auto_dumps_ = 0;
   uint64_t depth_greater_ = 0, depth_less_ = 0, clears_ = 0, clears_logged_ = 0, msaa_draws_ = 0;
   FrameState frame_;
+  bool measure_swaps_ = false;
   bool telemetry_ = false;
   bool hide_glow_ = false;  // sin_resplandor.flag
   std::array<uint64_t, 8> index_orders_{};
@@ -2410,8 +2473,10 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
   // Automatically record unique missing shaders, rejected draws, or unhandled D3D rect clears to missing_render.log
   // next to the NRO on the async SD writer thread (deduplicated and capped so gameplay FPS is unaffected).
-  void LogMissingRender(uint64_t key, std::string line) {
+  template <class FormatLine>
+  void LogMissingRender(uint64_t key, FormatLine format_line) {
     if (missing_render_seen_.size() >= 256 || !missing_render_seen_.insert(key).second) return;
+    std::string line = format_line();
     REXLOG_WARN("[missing] {}", line);
     const auto path = rex::filesystem::GetExecutableFolder() / "missing_render.log";
     line.push_back('\n');

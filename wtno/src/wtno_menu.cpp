@@ -70,6 +70,9 @@ REXCVAR_DEFINE_BOOL(wtno_detalle, true, "WTNO", "Detail meshes (r_skipDetail)");
 REXCVAR_DEFINE_BOOL(wtno_tela, false, "WTNO", "Cloth simulation (r_skipCloth)");
 REXCVAR_DEFINE_INT32(wtno_job_threads, 2, "WTNO", "Engine job worker threads: 0=stock(6), 2-4 tuned for Switch 3 cores")
     .range(0, 4);
+// Older configs saved 1 even when the engine actually received 16. Keep that
+// streaming rate until the player explicitly opts into a lower page budget.
+REXCVAR_DEFINE_BOOL(wtno_limit_vt, false, "WTNO", "Use custom VT pages/frame during gameplay");
 REXCVAR_DEFINE_INT32(wtno_vt_max_ppf, 1, "WTNO", "Virtual Texture max transcoded pages per frame (vt_maxPPF: 1..16)")
     .range(1, 16);
 REXCVAR_DEFINE_INT32(wtno_max_voces, 24, "WTNO", "Max simultaneous audio emitter channels (s_maxEmitterChannels: 12..1024)")
@@ -130,6 +133,7 @@ void AplicarPreset(int32_t preset) {
   REXCVAR_SET(wtno_fsr, kFsr[preset]);
   REXCVAR_SET(wtno_resolucion_sombras, kSombrasRes[preset]);
   REXCVAR_SET(wtno_distancia_lod, kLod[preset]);
+  REXCVAR_SET(wtno_limit_vt, false);
   REXCVAR_SET(wtno_vt_max_ppf, kVtPpf[preset]);
   REXCVAR_SET(wtno_max_voces, kVoces[preset]);
   REXCVAR_SET(wtno_audio_reverb, s);
@@ -262,7 +266,9 @@ std::vector<Fila>& Filas() {
                  },
                  false, false});
 
-    f.push_back({"VT PAGES/FRAME", "wtno_vt_max_ppf", {"1 (SMOOTH)", "2 (FAST)", "4", "8", "16 (STOCK)"},
+    agregar_bool("LIMIT VT UPDATES", "wtno_limit_vt", [] { return REXCVAR_GET(wtno_limit_vt); },
+                 [](bool v) { REXCVAR_SET(wtno_limit_vt, v); });
+    f.push_back({"VT LIMIT PAGES/FRAME", "wtno_vt_max_ppf", {"1 (SMOOTH)", "2 (FAST)", "4", "8", "16 (STOCK)"},
                  {"1", "2", "4", "8", "16"},
                  [] { return Cercano({1, 2, 4, 8, 16}, REXCVAR_GET(wtno_vt_max_ppf)); },
                  [](size_t i) {
@@ -272,11 +278,11 @@ std::vector<Fila>& Filas() {
                  },
                  false, true});
 
-    f.push_back({"MAX AUDIO VOICES", "wtno_max_voces", {"16", "24 (BAL)", "32", "64", "STOCK"},
-                 {"16", "24", "32", "64", "1024"},
-                 [] { return Cercano({16, 24, 32, 64, 1024}, REXCVAR_GET(wtno_max_voces)); },
+    f.push_back({"MAX AUDIO VOICES", "wtno_max_voces", {"16", "20 (PERF)", "24 (BAL)", "32", "64", "STOCK"},
+                 {"16", "20", "24", "32", "64", "1024"},
+                 [] { return Cercano({16, 20, 24, 32, 64, 1024}, REXCVAR_GET(wtno_max_voces)); },
                  [](size_t i) {
-                   static constexpr int32_t kVoces[] = {16, 24, 32, 64, 1024};
+                   static constexpr int32_t kVoces[] = {16, 20, 24, 32, 64, 1024};
                    REXCVAR_SET(wtno_max_voces, kVoces[i]);
                    MarcarSucio();
                  },
@@ -600,18 +606,18 @@ void SincronizarInvitado(rex::memory::Memory* mem, bool en_escena_3d) {
   if (const int32_t hilos = REXCVAR_GET(wtno_job_threads); hilos > 0) {
     EscribirCVar(mem, 0x835161B8u, hilos);                                         // jobs_numThreads
   }
+  EscribirCVar(mem, 0x8349E650u, 1);  // Preserve impact decals during gameplay and loading.
   // Open-area & intense-combat CPU optimizations: only active in 3D gameplay (en_escena_3d),
   // kept at Xbox 360 stock during loading screens so initial VT pre-warm and audio init never stall.
   if (en_escena_3d) {
-    EscribirCVar(mem, 0x834C8E80u, std::clamp(REXCVAR_GET(wtno_vt_max_ppf), 1, 16));    // vt_maxPPF
+    const int pages = REXCVAR_GET(wtno_limit_vt) ? std::clamp(REXCVAR_GET(wtno_vt_max_ppf), 1, 16) : 16;
+    EscribirCVar(mem, 0x834C8E80u, pages);                                               // vt_maxPPF
     EscribirCVar(mem, 0x834D4F00u, std::clamp(REXCVAR_GET(wtno_max_voces), 12, 1024));  // s_maxEmitterChannels
     EscribirCVar(mem, 0x834D54A0u, REXCVAR_GET(wtno_audio_reverb) ? 1 : 0);             // s_reverb
-    EscribirCVar(mem, 0x8349E650u, 0);                                                  // g_decalCollision
   } else {
     EscribirCVar(mem, 0x834C8E80u, 16);                                                 // vt_maxPPF (stock load)
     EscribirCVar(mem, 0x834D4F00u, 48);                                                 // s_maxEmitterChannels
     EscribirCVar(mem, 0x834D54A0u, 1);                                                  // s_reverb (stock load)
-    EscribirCVar(mem, 0x8349E650u, 1);                                                  // g_decalCollision
   }
 }
 

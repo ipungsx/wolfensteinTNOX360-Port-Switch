@@ -204,7 +204,7 @@ index 1065386..645ccb1 100644
              }
              if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
                CambiarOrdenBytes(temporal_.data(), t.bytes_guest, tf.unidad_orden, orden);
-@@ -1062,27 +1083,33 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+@@ -1062,24 +1083,33 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
              } else {
                std::memcpy(subida.cpu + t.offset_subida, temporal_.data(), t.bytes_guest);
              }
@@ -243,9 +243,6 @@ index 1065386..645ccb1 100644
 +          textura.intervalo = min_intervalo;
 +          textura.siguiente = fotograma_ + 1 + ((clave >> 4) & 1);
          }
--      } else {
--      const bool con_muestra = mosaico && muestreo_huellas_ > 0 && textura.con_contenido && textura.intervalo >= 4 &&
--      }
        } else {
        // The sampled recheck (the Vulkan path's C3, nfsmw_nativo_huellas_muestreo): a stable texture (interval 8 or
        // more) whose sample matches is taken as unchanged; 1 in N of its rechecks is still whole, and the first

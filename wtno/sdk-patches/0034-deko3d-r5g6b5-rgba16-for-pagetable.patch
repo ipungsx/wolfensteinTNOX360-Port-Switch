@@ -5,7 +5,7 @@ diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
      case 10:  // k_8_8
        f = {DkImageFormat_RG8_Unorm, 1, 2, 2, kSwizzleRGGG};
        return true;
--    case 4:  // k_5_6_5 (red in the low bits, matching DkImageFormat_RGB565_Unorm)
+-    case 4:  // k_5_6_5 (red in the high bits, as the host's)
 -      f = {DkImageFormat_RGB565_Unorm, 1, 2, 2, kSwizzleRGBA};
 +    case 4:  // k_5_6_5: expanded on CPU to exact RGBA16_Unorm on upload (exact 5/6-bit UNORM + Xenos R/B order)
 +      f = {DkImageFormat_RGBA16_Unorm, 1, 2, 2, kSwizzleRGBA};

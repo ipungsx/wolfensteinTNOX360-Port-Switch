@@ -1,0 +1,183 @@
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -61,6 +61,31 @@
+ namespace {
+ 
+ namespace xenos = rex::graphics::xenos;
++
++// Two 2 KiB tables cover every RGB565 value. Green expands to
++// 1040*g - (g >> 5), so rounding depends only on the high byte.
++// Add the two green contributions with no carry into blue.
++// The Switch upload format is little-endian RGBA16.
++static constexpr auto kPacked565 = [] {
++  std::array<std::array<uint64_t, 256>, 2> lut{};
++  for (uint32_t i = 0; i < 256; ++i) {
++    const uint64_t r = (i & 31u) * 2112u;
++    const uint64_t b = (i >> 3) * 2112u;
++    const uint64_t low = (i >> 5) * 1040u;
++    const uint64_t high = (i & 7u) * 8320u - ((i & 7u) >> 2);
++    lut[0][i] = r | (low << 16);
++    lut[1][i] = (high << 16) | (b << 32) | (uint64_t(65535) << 48);
++  }
++  return lut;
++}();
++
++template <bool Swap>
++inline void Expandir565(const uint8_t* __restrict src, uint8_t* __restrict dst, size_t pixels) {
++  for (size_t i = 0; i < pixels; ++i) {
++    const uint64_t rgba = kPacked565[0][src[i * 2 + Swap]] + kPacked565[1][src[i * 2 + !Swap]];
++    std::memcpy(dst + i * 8, &rgba, 8);
++  }
++}
+ 
+ constexpr uint16_t kSwizzleRRRR = 0;
+ constexpr uint16_t kSwizzleRGGG = (1 << 3) | (1 << 6) | (1 << 9);
+@@ -1021,17 +1046,16 @@
+           static thread_local std::vector<uint64_t> nuevas;
+           static thread_local std::vector<uint8_t> sucias;
+           nuevas.resize(n_tiles);
+-          sucias.assign(n_tiles, 0);
++          sucias.resize(n_tiles);
+           bool alguna = false;
+           for (uint32_t ty = 0; ty < n_filas; ++ty) {
+             for (uint32_t tx = 0; tx < n_cols; ++tx) {
+               const uint32_t idx = ty * n_cols + tx;
+               const uint64_t h = hash_tile(tx, ty);
+               nuevas[idx] = h;
+-              if (h != textura.huellas_bandas[idx]) {
+-                sucias[idx] = 1;
+-                alguna = true;
+-              }
++              const bool changed = h != textura.huellas_bandas[idx];
++              sucias[idx] = uint8_t(changed);
++              alguna |= changed;
+             }
+           }
+           bytes_huella_fotograma_ += bytes_leidos_bandas;
+@@ -1073,6 +1097,17 @@
+               const uint32_t w_blq = x1 - x0;
+               const size_t bg = size_t(w_blq) * (y1 - y0) * tf.bytes;
+               const size_t bh = expandir_565 ? bg * 4 : bg;
++              // Consecutive full-width strips of the page table form a single image copy.
++              if (expandir_565 && n_cols == 1 && !tramos.empty()) {
++                Tramo& last = tramos.back();
++                if (last.x0 == x0 && last.x1 == x1 && last.y1 == y0) {
++                  last.y1 = y1;
++                  last.bytes_guest += bg;
++                  last.bytes_host_tramo += bh;
++                  total_subida = (last.offset_subida + last.bytes_host_tramo + 255) & ~size_t(255);
++                  continue;
++                }
++              }
+               tramos.push_back({x0, x1, y0, y1, total_subida, bg, bh, w_blq * bytes_host});
+               total_subida = (total_subida + bh + 255) & ~size_t(255);
+             }
+@@ -1100,17 +1135,6 @@
+             return ranura;
+           }
+           const uint32_t orden = (f[1] >> 6) & 0x3;
+-          // Xenos expands R5G6B5 by bit replication (i*33/1024 and i*65/4096); matching it keeps VT mip-0 at 1024.
+-          static constexpr std::array<uint16_t, 32> kLut5 = []() {
+-            std::array<uint16_t, 32> t{};
+-            for (uint32_t i = 0; i < 32; ++i) t[i] = uint16_t(std::min<uint32_t>(65535u, (i * 33u * 65535u + 1023u) / 1024u));
+-            return t;
+-          }();
+-          static constexpr std::array<uint16_t, 64> kLut6 = []() {
+-            std::array<uint16_t, 64> t{};
+-            for (uint32_t i = 0; i < 64; ++i) t[i] = uint16_t((i * 65u * 65535u + 2048u) / 4096u);
+-            return t;
+-          }();
+           DkCmdBuf previos = nucleo_.ComandosPrevios();
+           DkImageView vista;
+           dkImageViewDefaults(&vista, &img_bandas.imagen);
+@@ -1122,7 +1146,16 @@
+             const size_t x_off = size_t(t.x0) * tf.bytes;
+             const bool directo = !expandir_565 && !(orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) &&
+                                  w_blq_guest == w_blq;
+-            if (directo) {
++            if (expandir_565 && tf.unidad_orden == 2 && w_blq_guest == w_blq) {
++              // For a 16-bit unit CambiarOrdenBytes swaps only k8in16.
++              // Convert straight to the upload ring, retaining guest pitch.
++              for (uint32_t y = t.y0; y < t.y1; ++y) {
++                const uint8_t* src = crudo_base + uint64_t(y) * fila_guest + x_off;
++                uint8_t* dst = subida.cpu + t.offset_subida + size_t(y - t.y0) * t.fila_host;
++                if (orden == 1) Expandir565<true>(src, dst, w_blq);
++                else Expandir565<false>(src, dst, w_blq);
++              }
++            } else if (directo) {
+               uint8_t* const dst = subida.cpu + t.offset_subida;
+               for (uint32_t y = t.y0; y < t.y1; ++y) {
+                 std::memcpy(dst + size_t(y - t.y0) * fila_tramo_guest,
+@@ -1142,16 +1175,7 @@
+                 CambiarOrdenBytes(temporal_.data(), t.bytes_guest, tf.unidad_orden, orden);
+               }
+               if (expandir_565) {
+-                const uint16_t* const src = reinterpret_cast<const uint16_t*>(temporal_.data());
+-                uint16_t* const dst = reinterpret_cast<uint16_t*>(subida.cpu + t.offset_subida);
+-                const size_t n_texels = t.bytes_guest / 2;
+-                for (size_t i = 0; i < n_texels; ++i) {
+-                  const uint16_t p = src[i];
+-                  dst[i * 4 + 0] = kLut5[p & 0x1Fu];
+-                  dst[i * 4 + 1] = kLut6[(p >> 5) & 0x3Fu];
+-                  dst[i * 4 + 2] = kLut5[(p >> 11) & 0x1Fu];
+-                  dst[i * 4 + 3] = 65535u;
+-                }
++                Expandir565<false>(temporal_.data(), subida.cpu + t.offset_subida, t.bytes_guest / 2);
+               } else {
+                 std::memcpy(subida.cpu + t.offset_subida, temporal_.data(), t.bytes_guest);
+               }
+@@ -1187,16 +1211,7 @@
+                 CambiarOrdenBytes(temporal_.data(), bytes_mip_guest[n], tf.unidad_orden, orden);
+               }
+               if (expandir_565) {
+-                const uint16_t* const src = reinterpret_cast<const uint16_t*>(temporal_.data());
+-                uint16_t* const dst = reinterpret_cast<uint16_t*>(subida.cpu + offset_mip[n]);
+-                const size_t n_texels = bytes_mip_guest[n] / 2;
+-                for (size_t i = 0; i < n_texels; ++i) {
+-                  const uint16_t p = src[i];
+-                  dst[i * 4 + 0] = kLut5[p & 0x1Fu];
+-                  dst[i * 4 + 1] = kLut6[(p >> 5) & 0x3Fu];
+-                  dst[i * 4 + 2] = kLut5[(p >> 11) & 0x1Fu];
+-                  dst[i * 4 + 3] = 65535u;
+-                }
++                Expandir565<false>(temporal_.data(), subida.cpu + offset_mip[n], bytes_mip_guest[n] / 2);
+               } else {
+                 std::memcpy(subida.cpu + offset_mip[n], temporal_.data(), bytes_mip_guest[n]);
+               }
+@@ -1210,7 +1225,7 @@
+               dkCmdBufCopyBufferToImage(previos, &origen, &vista_mip, &rect, 0);
+             }
+           }
+-          textura.huellas_bandas.assign(nuevas.begin(), nuevas.end());
++          textura.huellas_bandas.swap(nuevas);
+           if (con_mips) textura.huella_cruda = huella_mips;
+           textura.intervalo = min_intervalo;
+           textura.siguiente = fotograma_ + min_intervalo;
+@@ -1406,26 +1421,7 @@
+     return textura.con_contenido ? ranura : VaciaDe(tipo_shader);
+   }
+   if (expandir_565) {
+-    static constexpr std::array<uint16_t, 32> kLut5 = []() {
+-      std::array<uint16_t, 32> t{};
+-      for (uint32_t i = 0; i < 32; ++i) t[i] = uint16_t(std::min<uint32_t>(65535u, (i * 33u * 65535u + 1023u) / 1024u));
+-      return t;
+-    }();
+-    static constexpr std::array<uint16_t, 64> kLut6 = []() {
+-      std::array<uint16_t, 64> t{};
+-      for (uint32_t i = 0; i < 64; ++i) t[i] = uint16_t((i * 65u * 65535u + 2048u) / 4096u);
+-      return t;
+-    }();
+-    const uint16_t* const src = reinterpret_cast<const uint16_t*>(temporal_.data());
+-    uint16_t* const dst = reinterpret_cast<uint16_t*>(subida.cpu);
+-    const size_t n_texels = bytes_datos / 2;
+-    for (size_t i = 0; i < n_texels; ++i) {
+-      const uint16_t p = src[i];
+-      dst[i * 4 + 0] = kLut5[p & 0x1Fu];
+-      dst[i * 4 + 1] = kLut6[(p >> 5) & 0x3Fu];
+-      dst[i * 4 + 2] = kLut5[(p >> 11) & 0x1Fu];
+-      dst[i * 4 + 3] = 65535u;
+-    }
++    Expandir565<false>(temporal_.data(), subida.cpu, bytes_datos / 2);
+   } else {
+     std::memcpy(subida.cpu, temporal_.data(), bytes_datos);
+   }
