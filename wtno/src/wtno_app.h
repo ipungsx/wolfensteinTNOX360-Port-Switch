@@ -34,9 +34,9 @@
 #endif
 
 // Handheld GPU clock through Horizon's own performance profiles (not an overclock), as ds2-nx and ds3-nx do.
-REXCVAR_DEFINE_INT32(wtno_gpu_portatil_mhz, 460, "WTNO",
-                     "GPU in handheld mode through Horizon's performance profiles: 460 or 384 MHz; 0 = leave it "
-                     "(307.2 MHz stock)")
+REXCVAR_DEFINE_INT32(wtno_gpu_portatil_mhz, 0, "WTNO",
+                     "GPU in handheld mode through Horizon's performance profiles: 460 or 384 MHz; 0 = use the "
+                     "system setting")
     .range(0, 460);
 
 REXCVAR_DEFINE_STRING(wtno_game_dir, "", "WTNO", "Extracted disc folder. Empty: game/ next to the executable.");

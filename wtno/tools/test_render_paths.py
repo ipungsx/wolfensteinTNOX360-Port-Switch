@@ -1,5 +1,6 @@
 """Host differential tests for the WTNO ring and the patched SDK, run from repo root."""
 import os
+import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -35,6 +36,9 @@ source = r"""
 #include <map>
 #include <random>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #define WTNO_DEKO3D 1
 namespace rex::memory {
@@ -124,6 +128,24 @@ void test_colors() {
       assert(c[0]==lut5(p&31) && c[1]==lut6((p>>5)&63) && c[2]==lut5(p>>11) && c[3]==65535);
     }
     assert(out.front()==0xaa && out.back()==0xaa);
+    for (unsigned w=1; w<=65; ++w) {
+      // Packed origin, nontrivial pitch, odd source address and all tail sizes.
+      const uint64_t offset=3, pitch=160, h=5, ox=7, oy=2;
+      const uint64_t extent=offset+(oy+h-1)*pitch+(ox+w)*2;
+      std::vector<uint8_t> dst(w*h*8+16,0xcc);
+      auto upload=[&](uint64_t limit) {
+        return SubirMip565(in.data(),limit,offset,pitch,ox,oy,w,h,swap,dst.data()+8);
+      };
+      assert(!upload(extent-1) && !upload(0));
+      assert(!SubirMip565(in.data(),extent,offset,0,ox,oy,w,h,swap,dst.data()+8));
+      assert(std::all_of(dst.begin(),dst.end(),[](uint8_t b){ return b==0xcc; }));
+      assert(upload(extent));
+      for (unsigned y=0; y<h; ++y) {
+        size_t index=(offset-1+(y+oy)*pitch)/2+ox;
+        assert(!std::memcmp(dst.data()+8+y*w*8,out.data()+1+index*8,w*8));
+      }
+      for(unsigned i=0;i<8;++i) assert(dst[i]==0xcc && dst[dst.size()-1-i]==0xcc);
+    }
   }
 }
 
@@ -144,11 +166,12 @@ void test_profile() {
 }
 int main(){
   test_ring(); test_colors(); test_strips(); test_profile();
-  puts("PASS: 20000 register ranges, 131072 RGB565 conversions, 256 dirty masks, 4 profiles");
+  puts("PASS: 20000 register ranges, 131072 RGB565 conversions, 130 pitched mips, 256 dirty masks, 4 profiles");
 }
 """
 with tempfile.TemporaryDirectory() as d:
     binary = Path(d) / "render_test"
-    subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O3", "-x", "c++",
+    subprocess.run([os.environ.get("CXX", "g++"), *shlex.split(os.environ.get("TEST_CXXFLAGS", "")),
+                    "-std=c++20", "-O3", "-x", "c++",
                     "-", "-o", str(binary)], input=source, text=True, check=True)
-    subprocess.run([str(binary)], check=True)
+    subprocess.run([*shlex.split(os.environ.get("TEST_RUNNER", "")), str(binary)], check=True)

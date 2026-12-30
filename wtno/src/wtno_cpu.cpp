@@ -63,6 +63,16 @@ extern "C" void wtno_regcheck_fail(const char*, const char*, int, const char*, c
 #if defined(__SWITCH__)
 namespace wtno::vmx {
 
+// Only for sustained, side-effect-free lwz/cmpwi/beq loops. The kernel
+// checks the word again before blocking. Guest stores do not signal the
+// kernel, so always request a short timeout and re-read on every return.
+void WaitOnWord(const void* ptr, uint32_t observed) {
+  if ((reinterpret_cast<uintptr_t>(ptr) & 3) || ppc_msr_cerrojo_global_() ||
+      ppc_msr_profundidad_()) return;
+  const auto native = std::bit_cast<int32_t>(__builtin_bswap32(observed));
+  (void)svcWaitForAddress(const_cast<void*>(ptr), ArbitrationType_WaitIfEqual, native, 10000);
+}
+
 // Called every 256 empty Xenon delay hints. A second burst within 100 us
 // is a sustained poll. Let another runnable worker use the rest of this
 // time slice. The guest retains every load, branch and exit condition.

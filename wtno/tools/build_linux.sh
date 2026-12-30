@@ -33,17 +33,33 @@ fi
 
 # ds2-nx's SDK patches (wtno/sdk-patches/), applied once, in order (see ds2-nx's PORTING.md for each).
 PATCH_STAMP=wtno/out/sdk-patches.stamp
-PATCH_HASH="$(cat "$ROOT"/wtno/sdk-patches/*.patch | sha256sum | cut -d' ' -f1)"
+PATCHES=("$ROOT"/wtno/sdk-patches/*.patch)
+PATCH_HASH="$(cat "${PATCHES[@]}" | sha256sum | cut -d' ' -f1)"
+# The last patch only touches texturas.cpp. Allow a one-step upgrade
+# from the previous series only when that file is byte-identical to the
+# pinned f961303 source after applying patches through 0057.
+can_upgrade_textures() {
+  local last=$((${#PATCHES[@]} - 1))
+  [[ -f "$PATCH_STAMP" && ${PATCHES[last]} == */0058-deko3d-neon-vt-mips.patch ]] &&
+    [[ $(cat "$PATCH_STAMP") == "$(cat "${PATCHES[@]:0:last}" | sha256sum | cut -d' ' -f1)" ]] &&
+    [[ $(sha256sum sdk/src/x360/deko/texturas.cpp | cut -d' ' -f1) == b62f9bcb53f865c9e7ef48c7a61cf539e780510a5fcf04dcb5d1b03a0d6012a8 ]] &&
+    git -C sdk apply --check "${PATCHES[last]}"
+}
 if [ -f "$PATCH_STAMP" ] && [ "$(cat "$PATCH_STAMP")" = "$PATCH_HASH" ]; then
   echo "== sdk patches already applied"
+elif can_upgrade_textures; then
+  echo "== updating VT upload path from patch 0057"
+  git -C sdk apply "$ROOT/wtno/sdk-patches/0058-deko3d-neon-vt-mips.patch"
+  echo "$PATCH_HASH" > "$PATCH_STAMP"
+  RECONFIGURE=1
 elif git -C sdk diff --quiet --ignore-submodules -- . ':!thirdparty'; then
-  for p in "$ROOT"/wtno/sdk-patches/*.patch; do
+  for p in "${PATCHES[@]}"; do
     echo "== sdk patch: $(basename "$p")"
     git -C sdk apply "$p"
   done
   mkdir -p wtno/out && echo "$PATCH_HASH" > "$PATCH_STAMP"
 else
-  echo "sdk/ has changes that are not this patch series: reset it (git -C sdk checkout -- .) and run again"
+  echo "sdk/ has local changes or a different patch series. Preserve your work and build in a clean checkout."
   exit 1
 fi
 

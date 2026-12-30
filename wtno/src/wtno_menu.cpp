@@ -249,7 +249,7 @@ std::vector<Fila>& Filas() {
                  false, true});
 
     // The handheld GPU clock through Horizon's own profiles (not an overclock). Docked is always 768 MHz.
-    f.push_back({"GPU (HANDHELD)", "wtno_gpu_portatil_mhz", {"307 MHZ", "384 MHZ", "460 MHZ"}, {"0", "384", "460"},
+    f.push_back({"GPU (HANDHELD)", "wtno_gpu_portatil_mhz", {"SYSTEM", "384 MHZ", "460 MHZ"}, {"0", "384", "460"},
                  [] { return Cercano({0, 384, 460}, REXCVAR_GET(wtno_gpu_portatil_mhz)); },
                  [](size_t i) {
                    static constexpr int32_t kMhz[] = {0, 384, 460};

@@ -1,4 +1,6 @@
 """Exercise the Switch build-mirror optimizations without a game or SDK."""
+import os
+import subprocess
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -55,3 +57,98 @@ with TemporaryDirectory() as folder:
     assert not install(src, tree, cache)
     assert link.resolve() == cpp
 print("PASS: full/partial loads, VMX helpers, wait hooks and safe incremental regeneration")
+for field, flag in [(b"s32", b"true"), (b"u32", b"false")]:
+    words = b"\n\t".join(b"ctx.v5.%s[%d] = v30.%s[%d] >> (ctx.v5.u8[%d] & 0x1F);"
+                         % (field, i, field, i, i*4) for i in range(4))
+    assert optimize(words, Counter()) == b"wtno::vmx::ShiftRight<" + flag + b">(ctx.v5.u8, v30.u8, ctx.v5.u8);"
+    wrong = words.replace(b"u8[8]", b"u8[7]")
+    assert optimize(wrong, Counter()) == wrong
+color = b"\r\n".join(b"vTemp.u32[%d] = ctx.v6.u8[%d] | 0x3F800000;" % (i, j)
+                     for i, j in enumerate([3, 0, 1, 2]))
+assert optimize(color, Counter()) == b"wtno::vmx::UnpackColor(vTemp.u8, ctx.v6.u8);"
+bad = color.replace(b"u8[2]", b"u8[3]")
+assert optimize(bad, Counter()) == bad
+for field, width, lane, shift in [(16, 2, 7, 1), (32, 4, 3, 2)]:
+    store = b"REX_STORE_U%d(ea, v33.u%d[%d - ((ea & 0xF) >> %d)]);" % (field, field, lane, shift)
+    assert optimize(store, Counter()) == b"REX_STORE_U%d(ea, wtno::vmx::Lane<%d>(v33.u8, ea));" % (field, width)
+    wrong = store.replace(b"0xF", b"0x7")
+    assert optimize(wrong, Counter()) == wrong
+for addr in (b"ctx.r4.u32 + -8", b"r11.u32 + ctx.r8.u32"):
+    lfs = b"temp.u32 = REX_LOAD_U32(" + addr + b");\n\tctx.f0.f64 = double(temp.f32);"
+    assert optimize(lfs, Counter()) == (b"temp.f32 = wtno::vmx::LoadBEFloat(REX_RAW_ADDR(" + addr +
+                                        b"));\n\tctx.f0.f64 = double(temp.f32);")
+    for bad in (lfs.replace(b"REX_LOAD", b"REX_MM_LOAD"), lfs.replace(b"temp.f32", b"temp.s32")):
+        assert optimize(bad, Counter()) == bad
+
+poll = b"""DEFINE_REX_FUNC(sub_82001010) {
+loc_82001010:
+    // lwz r11,8(r3)
+    r11.u64 = REX_LOAD_U32(ctx.r3.u32 + 8);
+    // cmpwi cr6,r11,1
+    cr6.compare<int32_t>(r11.s32, 1, ctx.xer);
+    // beq 0x82001010
+    if (cr6.eq) goto loc_82001010;
+}
+"""
+for before, after in [(b"sub_82001010", b"sub_82E8FC50"), (b"REX_LOAD", b"REX_MM_LOAD"),
+                      (b"ctx.r3", b"ctx.r11"), (b"cr6.eq", b"!cr6.eq"), (b"cr6.eq", b"cr5.eq"),
+                      (b"r11.s32", b"r10.s32"), (b"1010;", b"1014;"),
+                      (b"// beq", b"do_work(); // beq"), (b"// lwz", b"loc_82001011: // lwz")]:
+    bad = poll.replace(before, after)
+    assert optimize(bad, Counter()) == bad
+for eol in (b"\n", b"\r\n"):
+    counts = Counter()
+    fast = optimize(poll.replace(b"\n", eol), counts)
+    assert counts["poll_word"] == 1 and fast.count(b"WaitOnWord(") == 1
+    assert optimize(fast, Counter()) == fast
+
+# Exercise the generated control flow and actual wait guard with a kernel stub.
+cpu = (Path(__file__).resolve().parents[1] / "src/wtno_cpu.cpp").read_text()
+wait = cpu[cpu.index("void WaitOnWord("):cpu.index("// Called every 256")]
+source = r"""
+#include <cassert>
+#include <bit>
+#include <cstdint>
+union R { uint64_t u64; uint32_t u32; int32_t s32; };
+struct { R r3; int xer; } ctx;
+struct CR { bool eq; template<class T> void compare(T a,T b,int) {eq=a==b;} } cr6;
+R r11;
+unsigned reads, waits, limit;
+bool locked, masked;
+bool ppc_msr_cerrojo_global_(){return locked;}
+bool ppc_msr_profundidad_(){return masked;}
+alignas(4) char memory[8];
+constexpr int ArbitrationType_WaitIfEqual = 2;
+void svcWaitForAddress(void* p,int type,int64_t value,int64_t timeout) {
+    assert(p==memory && type==2 && value==0x01000000 && timeout==10000);
+    ++waits;
+}
+namespace wtno::vmx {
+""" + wait + r"""
+}
+#define DEFINE_REX_FUNC(name) void name()
+#define REX_RAW_ADDR(addr) (memory + ((addr)&3))
+uint32_t REX_LOAD_U32(uint32_t addr) {
+    assert(addr==ctx.r3.u32+8 && reads<=limit);
+    return ++reads<=limit ? 1 : 42;
+}
+""" + fast.decode() + r"""
+int main() {
+    for(unsigned mode=0;mode<6;++mode) {
+        locked=mode==1; masked=mode==2;
+        ctx.r3.u32=mode==3 ? 1 : mode==4 ? 0x7FC00000u : mode==5 ? 0xA0000000u : 0x82000000u;
+        for(limit=0;limit<1026;++limit) {
+            reads=waits=0;
+            sub_82001010();
+            assert(waits==(mode==0 ? limit/256 : 0));
+            assert(reads==limit+1 && r11.u64==42 && !cr6.eq);
+        }
+    }
+}
+"""
+with TemporaryDirectory() as folder:
+    binary = Path(folder) / "poll_test"
+    subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O2", "-x", "c++",
+                    "-", "-o", str(binary)], input=source, text=True, check=True)
+    subprocess.run([str(binary)], check=True)
+print("PASS: generated operations, 6156 poll cases, guarded waits and register results")

@@ -1,8 +1,9 @@
-// Integer VMX operations for the Switch recompiled guest. See guest_fastpaths.py.
+// ARM64 operations for the Switch recompiled guest. See guest_fastpaths.py.
 // Keep the SDK's reversed byte order and all 128 bits, including unused lanes.
 #pragma once
 #include <arm_neon.h>
 #include <bit>
+#include <cstdint>
 #include <simde/x86/avx2.h>
 
 namespace wtno::vmx {
@@ -10,6 +11,7 @@ namespace wtno::vmx {
 // Only emitted at empty guest db16cyc instructions. The first short
 // burst stays local. Never park a thread for a fixed amount of time.
 void YieldIfPolling();
+void WaitOnWord(const void* ptr, uint32_t observed);
 inline void DelayHint() {
   static thread_local unsigned hints = 0;
   if ((++hints & 255) == 0) YieldIfPolling();
@@ -43,6 +45,47 @@ inline V ShiftBitsLeft(V a, V control) {
 }
 
 inline constexpr uint8x16_t kIndices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+
+// lfs: one volatile 4-byte read, keeping the byte swap in the FP register
+// file. The original float-to-double conversion stays in the guest source.
+inline float LoadBEFloat(const volatile void* ptr) {
+  float value;
+  asm volatile("ldr %s0, %1\n\trev32 %0.8b, %0.8b"
+               : "=w"(value) : "m"(*static_cast<const volatile uint32_t*>(ptr)));
+  return value;
+}
+
+template <bool Arithmetic>
+inline void ShiftRight(uint8_t* dst, const uint8_t* src, const uint8_t* control) {
+  // Read both operands before writing. The guest can reuse either as dst.
+  const auto a = vld1q_u8(src);
+  const auto n = vandq_u32(vreinterpretq_u32_u8(vld1q_u8(control)), vdupq_n_u32(31));
+  const auto neg = vnegq_s32(vreinterpretq_s32_u32(n));
+  if constexpr (Arithmetic)
+    vst1q_u8(dst, vreinterpretq_u8_s32(vshlq_s32(vreinterpretq_s32_u8(a), neg)));
+  else
+    vst1q_u8(dst, vreinterpretq_u8_u32(vshlq_u32(vreinterpretq_u32_u8(a), neg)));
+}
+
+inline void UnpackColor(uint8_t* dst, const uint8_t* src) {
+  constexpr uint8x16_t map = {3,255,255,255, 0,255,255,255, 1,255,255,255, 2,255,255,255};
+  const auto bytes = vqtbl1q_u8(vld1q_u8(src), map);
+  const auto bits = vorrq_u32(vreinterpretq_u32_u8(bytes), vdupq_n_u32(0x3F800000));
+  vst1q_u8(dst, vreinterpretq_u8_u32(bits));
+}
+
+// stvehx/stvewx use a reversed guest lane number, with host byte order
+// within each lane. Keep the existing REX_STORE for the endian conversion.
+template <unsigned Width>
+inline auto Lane(const uint8_t* src, uint32_t ea) {
+  static_assert(Width == 2 || Width == 4);
+  const auto offset = vdupq_n_u8((~ea) & (16 - Width));
+  const auto bytes = vqtbl1q_u8(vld1q_u8(src), vaddq_u8(kIndices, offset));
+  if constexpr (Width == 4)
+    return vgetq_lane_u32(vreinterpretq_u32_u8(bytes), 0);
+  else
+    return vgetq_lane_u16(vreinterpretq_u16_u8(bytes), 0);
+}
 
 template <bool Left>
 inline V ShiftBytes(V a, V control) {

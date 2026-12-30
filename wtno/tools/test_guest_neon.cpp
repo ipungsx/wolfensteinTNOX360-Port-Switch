@@ -9,6 +9,14 @@
 
 using wtno::vmx::V;
 static unsigned checked = 0;
+static unsigned scalars = 0;
+static void scalar(uint32_t actual, uint32_t expected, const char* what) {
+  if (actual != expected) {
+    std::fprintf(stderr, "Mismatch in %s: %08x vs %08x\n", what, actual, expected);
+    std::abort();
+  }
+  ++scalars;
+}
 static void verify(V fast, V reference, const char* what) {
   if (std::memcmp(&fast, &reference, sizeof(fast))) {
     std::fprintf(stderr, "Mismatch in %s at check %u\n", what, checked);
@@ -42,6 +50,35 @@ int main() {
     verify(Average32(a,b), rex::ppc::simde_mm_avg_epi32(a,b), "average32");
     verify(Greater8(a,b), rex::ppc::simde_mm_cmpgt_epu8(a,b), "greater8");
     verify(Greater16(a,b), rex::ppc::simde_mm_cmpgt_epu16(a,b), "greater16");
+    using Words = std::array<uint32_t, 4>;
+    using Bytes16 = std::array<uint8_t, 16>;
+    auto src = std::bit_cast<Bytes16>(a);
+    auto ctrl = std::bit_cast<Bytes16>(c);
+    const auto words = std::bit_cast<Words>(a);
+    const auto halves = std::bit_cast<std::array<uint16_t, 8>>(a);
+    Words logical, arithmetic, color;
+    for (unsigned i = 0; i < 4; ++i) {
+      unsigned n = ctrl[i * 4] & 31;
+      logical[i] = words[i] >> n;
+      arithmetic[i] = static_cast<int32_t>(words[i]) >> n;
+      color[i] = 0x3F800000u | src[(i + 3) % 4];
+    }
+    Bytes16 result;
+    UnpackColor(result.data(), src.data());
+    verify(std::bit_cast<V>(result), std::bit_cast<V>(color), "vupkd3d128");
+    scalar(Lane<4>(src.data(), k), words[3 - ((k & 15) >> 2)], "stvewx");
+    scalar(Lane<2>(src.data(), k), halves[7 - ((k & 15) >> 1)], "stvehx");
+    scalar(std::bit_cast<uint32_t>(LoadBEFloat(src.data())), __builtin_bswap32(words[0]), "lfs");
+    // Check aliasing with each input.
+    auto copy = src;
+    ShiftRight<false>(copy.data(), copy.data(), ctrl.data());
+    verify(std::bit_cast<V>(copy), std::bit_cast<V>(logical), "vsrw");
+    ShiftRight<true>(ctrl.data(), src.data(), ctrl.data());
+    verify(std::bit_cast<V>(ctrl), std::bit_cast<V>(arithmetic), "vsraw");
   }
-  std::printf("PASS: %u 128-bit comparisons\n", checked);
+  for (uint32_t bits : {0u, 0x80000000u, 1u, 0x7f800000u, 0xff800000u, 0x7fc01234u, 0x7f801234u}) {
+    uint32_t raw = __builtin_bswap32(bits);
+    scalar(std::bit_cast<uint32_t>(LoadBEFloat(&raw)), bits, "lfs special");
+  }
+  std::printf("PASS: %u 128-bit and %u scalar comparisons\n", checked, scalars);
 }

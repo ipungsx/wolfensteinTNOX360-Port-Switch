@@ -1,0 +1,102 @@
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -17,6 +17,9 @@
+ #define XXH_INLINE_ALL
+ #include <xxhash.h>
+ 
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ #include <algorithm>
+ #include <cstring>
+ 
+@@ -81,12 +84,47 @@
+ 
+ template <bool Swap>
+ inline void Expandir565(const uint8_t* __restrict src, uint8_t* __restrict dst, size_t pixels) {
+-  for (size_t i = 0; i < pixels; ++i) {
++  size_t i = 0;
++#if defined(__aarch64__)
++  // Eight RGB565 pixels per load, no table reads. Match the exact RGBA16
++  // rounding used by the scalar tail, including green values 32 to 63.
++  for (; i + 8 <= pixels; i += 8) {
++    auto bytes = vld1q_u8(src + 2 * i);
++    if constexpr (Swap) bytes = vrev16q_u8(bytes);
++    const auto p = vreinterpretq_u16_u8(bytes);
++    const auto r = vandq_u16(p, vdupq_n_u16(31));
++    const auto g = vandq_u16(vshrq_n_u16(p, 5), vdupq_n_u16(63));
++    const auto b = vshrq_n_u16(p, 11);
++    const uint16x8x4_t rgba = {{
++        vmulq_n_u16(r, 2112),
++        vsubq_u16(vmulq_n_u16(g, 1040), vshrq_n_u16(g, 5)),
++        vmulq_n_u16(b, 2112), vdupq_n_u16(65535)}};
++    vst4q_u16(reinterpret_cast<uint16_t*>(dst + i * 8), rgba);
++  }
++#endif
++  for (; i < pixels; ++i) {
+     const uint64_t rgba = kPacked565[0][src[i * 2 + Swap]] + kPacked565[1][src[i * 2 + !Swap]];
+     std::memcpy(dst + i * 8, &rgba, 8);
+   }
+ }
+ 
++// Linear, unpadded page-table mips only. Check the entire pitched window
++// before the first write. Packed levels may start inside another region.
++inline bool SubirMip565(const uint8_t* base, uint64_t extent, uint64_t offset, uint64_t pitch,
++                         uint32_t ox, uint32_t oy, uint32_t w, uint32_t h, bool swap, uint8_t* dst) {
++  const uint64_t right = (uint64_t(ox) + w) * 2;
++  if (!base || !w || !h || right > pitch || offset > extent || right > extent - offset ||
++      uint64_t(oy) + h - 1 > (extent - offset - right) / pitch) return false;
++  const uint8_t* first = base + offset + uint64_t(oy) * pitch + uint64_t(ox) * 2;
++  for (uint32_t y = 0; y < h; ++y) {
++    const uint8_t* src = first + y * pitch;
++    uint8_t* row = dst + size_t(y) * w * 8;
++    if (swap) Expandir565<true>(src, row, w);
++    else Expandir565<false>(src, row, w);
++  }
++  return true;
++}
++
+ constexpr uint16_t kSwizzleRRRR = 0;
+ constexpr uint16_t kSwizzleRGGG = (1 << 3) | (1 << 6) | (1 << 9);
+ constexpr uint16_t kSwizzleRGBA = (1 << 3) | (2 << 6) | (3 << 9);
+@@ -1200,20 +1238,26 @@
+               const uint32_t by_invitado = (std::max(alto >> n, 1u) + tf.bloque - 1) / tf.bloque;
+               const uint32_t bx_h = bx_mip_host[n];
+               const uint32_t by_h = by_mip_host[n];
+-              temporal_.assign(bytes_mip_guest[n], 0);
+-              if (!LeerNivel(dir_mips + regiones[s].desplazamiento, mosaico, regiones[s].pitch_bloques,
+-                             regiones[s].fila_bytes, tf, ox, oy, std::min(bx_invitado, bx_h),
+-                             std::min(by_invitado, by_h), bx_h, temporal_.data())) {
+-                Avisar(39, "nivel de mip fuera de la memoria: se queda a cero");
+-                break;
+-              }
+-              if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
+-                CambiarOrdenBytes(temporal_.data(), bytes_mip_guest[n], tf.unidad_orden, orden);
+-              }
+-              if (expandir_565) {
+-                Expandir565<false>(temporal_.data(), subida.cpu + offset_mip[n], bytes_mip_guest[n] / 2);
+-              } else {
+-                std::memcpy(subida.cpu + offset_mip[n], temporal_.data(), bytes_mip_guest[n]);
++              const bool subido = expandir_565 && !mosaico && tf.bytes == 2 && tf.unidad_orden == 2 &&
++                  bx_invitado >= bx_h && by_invitado >= by_h &&
++                  SubirMip565(crudo_mips, extension_mips, regiones[s].desplazamiento, regiones[s].fila_bytes,
++                              ox, oy, bx_h, by_h, orden == 1, subida.cpu + offset_mip[n]);
++              if (!subido) {
++                temporal_.assign(bytes_mip_guest[n], 0);
++                if (!LeerNivel(dir_mips + regiones[s].desplazamiento, mosaico, regiones[s].pitch_bloques,
++                               regiones[s].fila_bytes, tf, ox, oy, std::min(bx_invitado, bx_h),
++                               std::min(by_invitado, by_h), bx_h, temporal_.data())) {
++                  Avisar(39, "nivel de mip fuera de la memoria: se queda a cero");
++                  break;
++                }
++                if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
++                  CambiarOrdenBytes(temporal_.data(), bytes_mip_guest[n], tf.unidad_orden, orden);
++                }
++                if (expandir_565) {
++                  Expandir565<false>(temporal_.data(), subida.cpu + offset_mip[n], bytes_mip_guest[n] / 2);
++                } else {
++                  std::memcpy(subida.cpu + offset_mip[n], temporal_.data(), bytes_mip_guest[n]);
++                }
+               }
+               DkImageView vista_mip;
+               dkImageViewDefaults(&vista_mip, &img_bandas.imagen);

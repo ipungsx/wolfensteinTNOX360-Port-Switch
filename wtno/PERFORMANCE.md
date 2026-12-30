@@ -1,12 +1,56 @@
 # Render-path performance testing
 
-Version 0.5.5 on this branch targets the CPU cost of command processing, virtual
+Version 0.5.6 on this branch targets the CPU cost of command processing, virtual
 texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
 shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
 after switching commits to refresh the Git ID in a cached build.
 Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
 There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
 decal collision, mip selection or the frequency of texture checks.
+
+## CPU and texture changes in 0.5.6
+
+A fresh handheld configuration uses **GPU (HANDHELD) = SYSTEM**. Existing
+settings remain active until changed. For a system-clock run, choose SYSTEM
+in the menu, save and restart, with external clock overrides disabled.
+Keep FPS LOCK at 60. The patch adds no synthetic frames or clock boost.
+60 frames/s requires a 16.67 ms frame interval on the device. Host tests
+check correctness only. No Switch frame-rate result is available for this build.
+
+The build adapts techniques from the
+[Renut NX tools at 7605338](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base/tree/76053388684824277904b3d18497de1b6939959b/tools)
+to the ReXGlue v0.10.0 emitter. All addresses and registers come from the local
+WTNO translation. No game-specific addresses or training profiles are imported.
+
+- Inspired by spin_waits.py, a plain load, compare-immediate and branch-back on
+  equality can request a 10 microsecond kernel wait after 256 equal reads.
+  The kernel checks the native byte order. The loop rechecks guest memory on
+  every return. Guest writes do not signal the wait and scheduling may add latency.
+  MMIO macros, pointer walks, interrupt guards and the D3D hook stay out.
+- Following float_loads.py, a four-byte float load and endian reversal use
+  the FP register file. The original double conversion stays in place.
+  The vector methods in vec_shift_whole.py, vec_lane_index.py and
+  vupkd3d_neon.py informed the word shifts, lane extraction and color unpack.
+  Check the configure counts for poll_word, load_float, shift_right, store_lane
+  and unpack_color. A missing or zero count means no substitutions for that pattern.
+- SDK patch 0058 expands eight RGB565 pixels to RGBA16 per NEON iteration.
+  Eligible linear mips go straight to the upload ring with the existing pitch
+  and packed offsets. Padded destinations and unsupported layouts retain the
+  original path. The number of levels and texture update policy are unchanged.
+
+The Linux builder recognizes the 0057 patch stamp and verifies the previous
+texture source before applying 0058. A fresh SDK also works. Run from the
+repo root with a generated guest and the normal devkitPro toolchain.
+
+~~~sh
+RECONFIGURE=1 bash wtno/tools/build_linux.sh
+~~~
+
+The guest transformation test now also needs a C++20 host compiler. The
+render test supports TEST_CXXFLAGS and TEST_RUNNER for cross-compilation.
+To isolate guest changes, compare against a build with WTNO_FAST_GUEST
+disabled. To include the texture change in the comparison, use a separate
+0.5.5 checkout at the same clock settings.
 
 ## Recompiled guest CPU paths in 0.5.5
 
