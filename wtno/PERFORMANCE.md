@@ -1,12 +1,71 @@
 # Render-path performance testing
 
-Version 0.5.6 on this branch targets the CPU cost of command processing, virtual
+Version 0.5.7 on this branch targets the CPU cost of command processing, virtual
 texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
 shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
 after switching commits to refresh the Git ID in a cached build.
 Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
 There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
 decal collision, mip selection or the frequency of texture checks.
+
+## Combat CPU changes in 0.5.7
+
+Rebuild with `RECONFIGURE=1 bash wtno/tools/build_linux.sh` from the repo root.
+The script can upgrade the previous 0057 and 0058 patch series when the stamp
+matches and the affected SDK files match the pinned sources. Preserve local
+changes and use a separate clean checkout if an upgrade check fails.
+
+- sub_82F60D98 computes six output channels with a four-lane vector and a
+  two-lane vector for mono and stereo input. It keeps frame order for overlapping
+  buffers, separates the final addition from the rounded product and uses the
+  same per-frame gain ramp. Other channel layouts keep their previous path.
+- SDK patch 0059 packs a frame contained in a single XMA packet directly into
+  the decoder input, with zero padding. Split packets keep their existing path.
+  The decoder history, voice cap, reverb and audio queue length are unchanged.
+- In the generated guest mirror, selected leaf functions with backward branches
+  use local copies of frequently accessed registers. Calls into guest code,
+  MMIO macros, interrupt-lock regions and polling hooks exclude the function.
+  Each early return and the fall-through exit restore the register values.
+  store_conditional uses strong sequentially consistent compare-exchange.
+  Other substitutions cover one-source byte permutations, partial vector loads
+  and saturating conversions to signed and unsigned integers. See the Renut
+  tools linked below, especially leaf_locals.py, vperm_one_source.py and
+  guest_cas.py. Check the configure counts to see which forms occurred.
+- No changes to the renderer, game simulation rate, graphics settings or clocks.
+
+### Isolated mixer comparison
+
+Dynamic AArch64 instructions within sub_82F60D98 for 128 input frames mixed
+into an existing 5.1 output. GCC 14.2 at -O3, QEMU user-mode Cortex-A57.
+Output checksums matched in each pair. These counts exclude the rest of
+the game and do not predict FPS or elapsed time on the console.
+
+| Input | Gain | 0.5.6 | 0.5.7 |
+| --- | --- | ---: | ---: |
+| Mono | Constant | 7899 | 3045 |
+| Mono | Ramp | 8847 | 3727 |
+| Stereo | Constant | 9228 | 3857 |
+| Stereo | Ramp | 11114 | 5096 |
+
+Run the packet test after applying the SDK patches. The mixer and packet
+tests use a host compiler by default. The trace requires an ARM64 Linux cross
+compiler, matching nm and qemu-aarch64. Override CXX, NM and TEST_RUNNER
+as needed. The generated guest and console are unnecessary for these tests.
+
+~~~sh
+python3 wtno/tools/test_voice_mix.py
+python3 wtno/tools/test_xma_packet.py
+git show 0ecc728c:wtno/src/wtno_cpu.cpp > /tmp/wtno_cpu_056.cpp
+export TEST_CXXFLAGS="-static -mtune=cortex-a57 -march=armv8-a+crc+crypto -mno-outline-atomics"
+python3 -B wtno/tools/trace_voice_mix.py /tmp/wtno_cpu_056.cpp
+python3 -B wtno/tools/trace_voice_mix.py
+~~~
+
+For a hardware comparison, repeat the approach to the room with enemies
+before firing, then fire continuously from the same spot. Compare both
+segments at matching system clocks and settings. Record p95 and p99 swap
+intervals and check the displayed frames, audible dialogue and impact sounds.
+No on-device 0.5.7 performance measurement is available yet.
 
 ## CPU and texture changes in 0.5.6
 

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <type_traits>
 
 using wtno::vmx::V;
 static unsigned checked = 0;
@@ -27,6 +28,15 @@ static void verify(V fast, V reference, const char* what) {
 
 int main() {
   using namespace wtno::vmx;
+  auto test_cas = []<typename T>(T initial) {
+    T word = initial;
+    const auto reservation = static_cast<std::make_signed_t<T>>(initial);
+    if (!StoreConditional(&word, reservation, T(17)) || word != 17 ||
+        StoreConditional(&word, reservation, T(23)) || word != 17 ||
+        static_cast<T>(reservation) != initial) std::abort();
+  };
+  test_cas(uint32_t(0xff0112abu));
+  test_cas(uint64_t(0xf00112345678abcdull));
   std::mt19937 random(0x360);
   auto vec = [&]() {
     std::array<uint32_t, 4> words;
@@ -40,6 +50,15 @@ int main() {
     verify(Reverse(a), simde_mm_shuffle_epi8(a, simde_mm_loadu_si128(
         reinterpret_cast<const V*>(VectorMaskL))), "reverse");
     verify(Permute(a,b,c), rex::ppc::simde_mm_perm_epi8_(a,b,c), "permute");
+    verify(PermuteOne(a,c), rex::ppc::simde_mm_perm_epi8_(a,a,c), "single table");
+    const auto fp = simde_mm_castsi128_ps(a);
+    verify(ToSigned(fp), rex::ppc::simde_mm_vctsxs(fp), "vctsxs");
+    verify(ToUnsigned(fp), rex::ppc::simde_mm_vctuxs(fp), "vctuxs");
+    const auto mask_at = [k](const uint8_t* table) {
+      return simde_mm_loadu_si128(reinterpret_cast<const V*>(table + (k & 15) * 16));
+    };
+    verify(Partial<true>(a,k), simde_mm_shuffle_epi8(a,mask_at(VectorMaskL)), "lvlx");
+    verify(Partial<false>(a,k), simde_mm_shuffle_epi8(a,mask_at(VectorMaskR)), "lvrx");
     verify(ShiftBitsLeft(a,c), rex::ppc::simde_mm_vsl(a,c), "vsl");
     verify(ShiftBytes<true>(a,c), rex::ppc::simde_mm_vslo(a,c), "vslo");
     verify(ShiftBytes<false>(a,c), rex::ppc::simde_mm_vsro(a,c), "vsro");

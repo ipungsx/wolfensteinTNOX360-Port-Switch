@@ -1,0 +1,79 @@
+--- a/src/audio/xma_context.cpp
++++ b/src/audio/xma_context.cpp
+@@ -912,6 +912,23 @@
+   return true;
+ }
+ 
++// An XMA frame usually fits entirely in one packet. Keep the starting
++// bit alignment expected by PreparePacket, copying just the covered bytes.
++// Avoid BitStream::Peek's wider reads at the end of guest memory.
++static bool CopySingleXmaFrame(const uint8_t* packet, uint32_t packet_bits, uint32_t offset,
++                               uint32_t bits, uint8_t* dst, size_t capacity) {
++  if (!bits || offset >= packet_bits || bits > packet_bits - offset) return false;
++  const uint32_t first = offset & 7u;
++  const uint32_t end = (first + bits) & 7u;
++  const size_t bytes = (first + bits + 7u) / 8u;
++  if (bytes + AV_INPUT_BUFFER_PADDING_SIZE > capacity) return false;
++  std::memcpy(dst, packet + offset / 8u, bytes);
++  dst[0] &= uint8_t(0xffu >> first);
++  if (end) dst[bytes - 1] &= uint8_t(0xffu << (8 - end));
++  std::memset(dst + bytes, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++  return true;
++}
++
+ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+   SCOPE_profile_cpu_f("apu");
+ 
+@@ -932,8 +949,6 @@
+ 
+   uint8_t* current_input_buffer = GetCurrentInputBuffer(data);
+ 
+-  input_buffer_.fill(0);
+-
+   // Loop-end frame: decode it here (output limited to loop_subframe_end),
+   // jump to loop_start afterwards in the next-offset step.
+   bool is_loop_end_frame = false;
+@@ -986,6 +1001,12 @@
+   const uint32_t packet_to_skip = skip_count + 1;
+   const uint32_t next_packet_index = packet_index + packet_to_skip;
+ 
++  // Only the split-frame path needs the combined scratch packet.
++  if (!packet_info.current_frame_size_ || relative_offset >= kBitsPerPacket ||
++      packet_info.current_frame_size_ > kBitsPerPacket - relative_offset) {
++    input_buffer_.fill(0);
++  }
++
+   // Frame header split across packet boundary.
+   if (packet_info.current_frame_size_ == 0) {
+     const uint8_t* next_packet = GetNextPacket(data, next_packet_index, current_input_packet_count);
+@@ -1044,18 +1065,19 @@
+     }
+   }
+ 
+-  std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader, kBytesPerPacketData);
+-
+-  stream = BitStream(input_buffer_.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
+-  stream.SetOffset(relative_offset - kBitsPerPacketHeader);
+-
+-  xma_frame_.fill(0);
+-
+-  const uint32_t padding_start =
+-      static_cast<uint8_t>(stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size_));
+-
+-  raw_frame_.fill(0);
++  uint32_t padding_start = relative_offset & 7u;
++  if (!CopySingleXmaFrame(packet, kBitsPerPacket, relative_offset, packet_info.current_frame_size_,
++                          xma_frame_.data() + 1, xma_frame_.size() - 1)) {
++    // Preserve the original split-packet handling, including skipped packets.
++    std::memcpy(input_buffer_.data(), packet + kBytesPerPacketHeader, kBytesPerPacketData);
++    stream = BitStream(input_buffer_.data(), (kBitsPerPacket - kBitsPerPacketHeader) * 2);
++    stream.SetOffset(relative_offset - kBitsPerPacketHeader);
++    xma_frame_.fill(0);
++    padding_start = static_cast<uint8_t>(stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size_));
++  }
+ 
++  // Only a successful decode publishes subframes. ConvertFrame overwrites
++  // every byte of those mono/stereo samples before Consume can read them.
+   if (PrepareDecoder(data->sample_rate, bool(data->is_stereo)) < 0) {
+     data->error_status = 4;
+     return;

@@ -327,6 +327,73 @@ extern "C" REX_FUNC(sub_82F60D98) {
     }
   }
 
+#if defined(__aarch64__)
+  // Mix a whole 5.1 frame as four plus two lanes. Keep the frame loop
+  // sequential for in-place buffers. Deinterleave stereo coefficients once
+  // per voice, including ramps, instead of loading each row per sample.
+  auto surround = [&]<bool Stereo, bool Ramp, bool Add>() {
+    struct Gains {
+      float32x4_t front;
+      float32x2_t rear;
+    };
+    Gains left{}, right{}, dl{}, dr{};
+    auto load = [](const float* values, Gains& l, Gains& r) {
+      if constexpr (Stereo) {
+        const auto a = vld2q_f32(values);
+        const auto b = vld2_f32(values + 8);
+        l = {a.val[0], b.val[0]};
+        r = {a.val[1], b.val[1]};
+      } else {
+        l = {vld1q_f32(values), vld1_f32(values + 4)};
+      }
+    };
+    load(mat, left, right);
+    if constexpr (Ramp) load(dmat, dl, dr);
+    for (uint32_t fr = 0; fr < frames; ++fr, src += Stereo ? 8 : 4, dst += 24) {
+      auto gain = [fr](Gains g, Gains d) {
+        if constexpr (Ramp) {
+          g.front = vfmaq_n_f32(g.front, d.front, float(fr));
+          g.rear = vfma_n_f32(g.rear, d.rear, float(fr));
+        }
+        return g;
+      };
+      const float x = LoadBeF32(base, src);
+      const Gains l = gain(left, dl);
+      auto a = vmulq_n_f32(l.front, x);
+      auto b = vmul_n_f32(l.rear, x);
+      if constexpr (Stereo) {
+        const float y = LoadBeF32(base, src + 4);
+        const Gains r = gain(right, dr);
+        a = vfmaq_n_f32(a, r.front, y);
+        b = vfma_n_f32(b, r.rear, y);
+      }
+      if constexpr (Add) {
+        // Preserve rounding before accumulation, even with FP contraction.
+        asm("" : "+w"(a), "+w"(b));
+        a = vaddq_f32(a, vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + dst))));
+        b = vadd_f32(b, vreinterpret_f32_u8(vrev32_u8(vld1_u8(base + dst + 16))));
+      }
+      vst1q_u8(base + dst, vrev32q_u8(vreinterpretq_u8_f32(a)));
+      vst1_u8(base + dst + 16, vrev32_u8(vreinterpret_u8_f32(b)));
+    }
+  };
+  if (out_ch == 6 && in_ch <= 2 && uint64_t(dst) + uint64_t(frames) * 24 <= (1ull << 32) &&
+      uint64_t(src) + uint64_t(total_in) * 4 <= (1ull << 32)) {
+    auto select = [&]<bool Stereo, bool Ramp>() {
+      if (accum) surround.template operator()<Stereo, Ramp, true>();
+      else surround.template operator()<Stereo, Ramp, false>();
+    };
+    if (in_ch == 1) {
+      if (dmat_addr) select.operator()<false, true>();
+      else select.operator()<false, false>();
+    } else {
+      if (dmat_addr) select.operator()<true, true>();
+      else select.operator()<true, false>();
+    }
+    return;
+  }
+#endif
+
   // Give the compiler fixed loop bounds for mono/stereo voices mixed to
   // 5.1. Preserve the original sample order, FMA order and in-place reads.
   auto mix = [&]<uint32_t Inputs, uint32_t Outputs, bool Ramp>() {

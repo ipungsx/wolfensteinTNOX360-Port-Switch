@@ -152,3 +152,79 @@ with TemporaryDirectory() as folder:
                     "-", "-o", str(binary)], input=source, text=True, check=True)
     subprocess.run([str(binary)], check=True)
 print("PASS: generated operations, 6156 poll cases, guarded waits and register results")
+
+# Keep lvrx's zero guard outside the shuffle to avoid an extra memory access.
+aligned = b"simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(temp.u32 & ~0xF))"
+for side, flag in [(b"L", b"true"), (b"R", b"false")]:
+    vector = (b"simde_mm_shuffle_epi8(" + aligned + b", simde_mm_load_si128((simde__m128i*)&VectorMask" +
+              side + b"[(temp.u32 & 0xF) * 16]))")
+    expr = b"temp.u32 & 0xF ? " + vector + b" : simde_mm_setzero_si128()"
+    assert optimize(expr, Counter()) == expr.replace(vector, b"wtno::vmx::Partial<" + flag + b">(" +
+                                                    aligned + b", temp.u32)")
+    bad = vector.replace(b" * 16", b" * 8")
+    assert optimize(bad, Counter()) == bad
+
+v = b"simde_mm_load_si128((simde__m128i*)ctx.v2.u8)"
+perm = b"rex::ppc::simde_mm_perm_epi8_(" + v + b", " + v + b", " + v + b")"
+assert optimize(perm, Counter()) == b"wtno::vmx::PermuteOne(" + v + b", " + v + b")"
+assert optimize(perm.replace(b"v2",b"v1",1), Counter()).startswith(b"wtno::vmx::Permute(")
+for width in (32, 64):
+    stmt = (b"cr0.eq = __sync_bool_compare_and_swap(reinterpret_cast<uint%d_t*>(REX_RAW_ADDR(ea)), "
+            b"reserved.s%d, __builtin_bswap%d(ctx.r3.s%d));" % ((width,) * 4))
+    assert optimize(stmt, Counter()) == stmt.replace(b"__sync_bool_compare_and_swap", b"wtno::vmx::StoreConditional")
+    bad = stmt.replace(b"reserved.", b"temp.")
+    assert optimize(bad, Counter()) == bad
+
+leaf = b"""DEFINE_REX_FUNC(sub_82100000) {
+    REX_FUNC_PROLOGUE();
+    if (ctx.r4.u32 == 0) return;
+loc_82100004:
+    ctx.r3.u64 += REX_LOAD_U8(ctx.r4.u32);
+    ctx.r4.u32 -= 1;
+    ctx.v3.u32[0] = ctx.v3.u32[0] + ctx.r3.u32;
+    if (ctx.r3.u32 == 19) return;
+    if (ctx.r4.u32) goto loc_82100004;
+    ctx.r3.u64 ^= ctx.v3.u32[0];
+}
+"""
+for unsafe in (b"sub_82120000(ctx, base);", b"REX_CALL_INDIRECT_FUNC(ctr.u32);",
+               b"ppc_trap(ctx, base, 0);", b"REX_MM_LOAD_U32(ea);", b"ppc_setjmp(env);",
+               b"REX_ENTER_GLOBAL_LOCK();", b"wtno::vmx::DelayHint();", b"SEH_TRY {}"):
+    bad = leaf.replace(b"    ctx.r3.u64 +=", b"    " + unsafe + b" ctx.r3.u64 +=")
+    assert optimize(bad, Counter()) == bad
+forward = leaf.replace(b"loc_82100004:", b"loc_82100000:").replace(
+    b"    ctx.r3.u64 ^=", b"loc_82100004:\n    ctx.r3.u64 ^=")
+assert optimize(forward, Counter()) == forward
+counts = Counter()
+fast = optimize(leaf, counts)
+assert counts["leaf_registers"] == 3 and counts["leaf_loops"] == 1
+assert optimize(fast, Counter()) == fast
+assert optimize(leaf.replace(b"\n", b"\r\n"), Counter()) == fast.replace(b"\n", b"\r\n")
+source = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+union R { uint64_t u64; uint32_t u32; };
+union V { uint32_t u32[4]; };
+struct State { R r3, r4; V v3; };
+#define DEFINE_REX_FUNC(name) void name(State& ctx, const uint8_t* base)
+#define REX_FUNC_PROLOGUE()
+#define REX_LOAD_U8(addr) (*(const volatile uint8_t*)(base+(addr)))
+""" + leaf.decode() + fast.decode().replace("sub_82100000", "optimized") + r"""
+int main(){
+  uint8_t mem[256];
+  for (unsigned i=0;i<256;++i) mem[i]=i%7;
+  for(unsigned n=0;n<256;++n) for(unsigned seed=0;seed<32;++seed){
+    State a{{seed},{0xabcdef0000000000ull+n},{{seed,1,2,3}}}, b=a;
+    sub_82100000(a,mem);
+    optimized(b,mem);
+    assert(!std::memcmp(&a,&b,sizeof a));
+  }
+}
+"""
+with TemporaryDirectory() as folder:
+    binary = Path(folder) / "leaf_test"
+    subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O3", "-x", "c++",
+                    "-", "-o", str(binary)], input=source, text=True, check=True)
+    subprocess.run([str(binary)], check=True)
+print("PASS: 8192 leaf loop exits, conditional stores, one-source permutations and partial loads")

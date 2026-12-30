@@ -17,6 +17,14 @@ inline void DelayHint() {
   if ((++hints & 255) == 0) YieldIfPolling();
 }
 
+// Strong CAS, including seq_cst failure ordering. GCC can lower this to
+// ldaxr/stlxr without the extra legacy __sync post-barrier on Cortex-A57.
+template <class T, class U, class W>
+inline bool StoreConditional(T* addr, U expected, W value) {
+  T compare = static_cast<T>(expected);
+  return __atomic_compare_exchange_n(addr, &compare, static_cast<T>(value), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
 using V = simde__m128i;
 
 inline uint8x16_t Bytes(V v) { return std::bit_cast<uint8x16_t>(v); }
@@ -36,6 +44,20 @@ inline V Permute(V a, V b, V control) {
   return Pack(vqtbl2q_u8(table, idx));
 }
 
+inline V PermuteOne(V a, V control) {
+  // Identical operands: bit 4 selects the same table in either case.
+  return Pack(vqtbl1q_u8(Bytes(a), vbicq_u8(vdupq_n_u8(15), Bytes(control))));
+}
+
+// AArch64 FCVTZS/FCVTZU truncate and saturate, mapping NaN to zero.
+// Leave the original scale multiplication outside the conversion.
+inline V ToSigned(simde__m128 x) {
+  return Pack(vcvtq_s32_f32(std::bit_cast<float32x4_t>(x)));
+}
+inline V ToUnsigned(simde__m128 x) {
+  return Pack(vcvtq_u32_f32(std::bit_cast<float32x4_t>(x)));
+}
+
 inline V ShiftBitsLeft(V a, V control) {
   // Carry from the previous host byte. Each destination has its own count.
   const auto x = Bytes(a);
@@ -45,6 +67,14 @@ inline V ShiftBitsLeft(V a, V control) {
 }
 
 inline constexpr uint8x16_t kIndices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+
+template <bool Left>
+inline V Partial(V input, uint32_t address) {
+  // lvlx and lvrx use a descending byte index. Indices outside the
+  // aligned input become zero, including underflow on the right side.
+  const auto start = vdupq_n_u8((address & 15u) + (Left ? 15u : 255u));
+  return Pack(vqtbl1q_u8(Bytes(input), vsubq_u8(start, kIndices)));
+}
 
 // lfs: one volatile 4-byte read, keeping the byte swap in the FP register
 // file. The original float-to-double conversion stays in the guest source.

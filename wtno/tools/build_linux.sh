@@ -35,21 +35,30 @@ fi
 PATCH_STAMP=wtno/out/sdk-patches.stamp
 PATCHES=("$ROOT"/wtno/sdk-patches/*.patch)
 PATCH_HASH="$(cat "${PATCHES[@]}" | sha256sum | cut -d' ' -f1)"
-# The last patch only touches texturas.cpp. Allow a one-step upgrade
-# from the previous series only when that file is byte-identical to the
-# pinned f961303 source after applying patches through 0057.
-can_upgrade_textures() {
-  local last=$((${#PATCHES[@]} - 1))
-  [[ -f "$PATCH_STAMP" && ${PATCHES[last]} == */0058-deko3d-neon-vt-mips.patch ]] &&
-    [[ $(cat "$PATCH_STAMP") == "$(cat "${PATCHES[@]:0:last}" | sha256sum | cut -d' ' -f1)" ]] &&
-    [[ $(sha256sum sdk/src/x360/deko/texturas.cpp | cut -d' ' -f1) == b62f9bcb53f865c9e7ef48c7a61cf539e780510a5fcf04dcb5d1b03a0d6012a8 ]] &&
-    git -C sdk apply --check "${PATCHES[last]}"
+# Only advance known 0057/0058 installs. Check the old series stamp and
+# each affected source before asking git to apply the delta in one operation.
+UPGRADE=()
+can_upgrade_sdk() {
+  local last=$((${#PATCHES[@]} - 1)) prev=$((${#PATCHES[@]} - 2)) old
+  [[ -f "$PATCH_STAMP" && ${PATCHES[last]} == */0059-xma-single-packet.patch &&
+     ${PATCHES[prev]} == */0058-deko3d-neon-vt-mips.patch ]] || return 1
+  old=$(cat "$PATCH_STAMP")
+  if [[ $old == "$(cat "${PATCHES[@]:0:last}" | sha256sum | cut -d' ' -f1)" ]]; then
+    UPGRADE=("${PATCHES[last]}")
+  elif [[ $old == "$(cat "${PATCHES[@]:0:prev}" | sha256sum | cut -d' ' -f1)" ]]; then
+    [[ $(sha256sum sdk/src/x360/deko/texturas.cpp | cut -d' ' -f1) == b62f9bcb53f865c9e7ef48c7a61cf539e780510a5fcf04dcb5d1b03a0d6012a8 ]] || return 1
+    UPGRADE=("${PATCHES[prev]}" "${PATCHES[last]}")
+  else
+    return 1
+  fi
+  [[ $(sha256sum sdk/src/audio/xma_context.cpp | cut -d' ' -f1) == 845665d00d8ae99e930c27c510645e15c130816775936173c4f9ea397dd4eebe ]] &&
+    git -C sdk apply --check "${UPGRADE[@]}"
 }
 if [ -f "$PATCH_STAMP" ] && [ "$(cat "$PATCH_STAMP")" = "$PATCH_HASH" ]; then
   echo "== sdk patches already applied"
-elif can_upgrade_textures; then
-  echo "== updating VT upload path from patch 0057"
-  git -C sdk apply "$ROOT/wtno/sdk-patches/0058-deko3d-neon-vt-mips.patch"
+elif can_upgrade_sdk; then
+  echo "== updating SDK through patch 0059"
+  git -C sdk apply "${UPGRADE[@]}"
   echo "$PATCH_HASH" > "$PATCH_STAMP"
   RECONFIGURE=1
 elif git -C sdk diff --quiet --ignore-submodules -- . ':!thirdparty'; then
