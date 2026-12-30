@@ -1,12 +1,42 @@
 # Render-path performance testing
 
-Version 0.5.4 on this branch targets the CPU cost of command processing, virtual
+Version 0.5.5 on this branch targets the CPU cost of command processing, virtual
 texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
 shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
 after switching commits to refresh the Git ID in a cached build.
 Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
 There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
 decal collision, mip selection or the frequency of texture checks.
+
+## Recompiled guest CPU paths in 0.5.5
+
+Switch builds enable WTNO_FAST_GUEST by default. No flags on the SD card are
+needed. Reconfigure once after updating. The first build will recompile guest
+translation units. Keep enough disk space for an additional build-time copy of
+the affected C++ files. The original generated files stay in place.
+
+~~~sh
+RECONFIGURE=1 wtno/tools/build_linux.sh
+~~~
+
+Check the configure output for `wtno: fast guest paths`. Counts are matched
+source sites, independent of how frequently the game executes them. The build
+mirror substitutes ARM64 NEON for exact integer operations including full
+vector byte reversal, byte permutation, shifts, signed rounded average and
+unsigned comparison. Partial loads and floating-point math retain their SDK
+implementations. When a compiler emits empty db16cyc hints, repeated bursts can
+yield to runnable peers. The existing D3D wait hook retains its own backoff.
+To compare builds, reconfigure with -DWTNO_FAST_GUEST=OFF and rebuild.
+
+Run the source transformation tests with Python. On an AArch64 test system,
+compile tools/test_guest_neon.cpp with C++23, the wtno/src include path and
+the SDK and SIMDe include paths. The test compares all 128 bits against the
+SDK for 65,536 cases per operation. Use a separate Switch run to measure
+actual frame times and check camera pans and firefights at the same settings.
+
+~~~sh
+python3 -B wtno/tools/test_guest_fastpaths.py
+~~~
 
 ## CPU changes in 0.5.4
 

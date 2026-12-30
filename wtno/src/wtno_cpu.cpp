@@ -60,6 +60,25 @@ void InformarSistema() {
 // The PCH declares the check hook of patch_local_regs.py; that pass is off in this port for now.
 extern "C" void wtno_regcheck_fail(const char*, const char*, int, const char*, const uint64_t*, const PPCContext*) {}
 
+#if defined(__SWITCH__)
+namespace wtno::vmx {
+
+// Called every 256 empty Xenon delay hints. A second burst within 100 us
+// is a sustained poll. Let another runnable worker use the rest of this
+// time slice. The guest retains every load, branch and exit condition.
+void YieldIfPolling() {
+  static thread_local uint64_t last = 0;
+  const uint64_t now = armGetSystemTick();
+  const bool polling = last && now - last < armGetSystemTickFreq() / 10000;
+  last = now;
+  if (polling && !ppc_msr_cerrojo_global_() && !ppc_msr_profundidad_()) {
+    svcSleepThread(0);
+  }
+}
+
+}  // namespace wtno::vmx
+#endif
+
 // D3D GPU ring spin-wait (sub_82E8FC50): on Xbox 360 this loops 32x db16cyc (simde_mm_pause -> 1-cycle ARM64 yield)
 // and returns 1 while waiting for the GPU ring read pointer to advance, burning 13-100% of a Switch CPU core.
 // Run the exact original function, then yield/sleep cooperatively when it asks the caller to keep spinning.
