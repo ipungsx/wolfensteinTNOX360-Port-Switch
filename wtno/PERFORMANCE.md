@@ -1,12 +1,20 @@
 # Render-path performance testing
 
-Version 0.5.3 on this branch targets the CPU cost of command processing, virtual
+Version 0.5.4 on this branch targets the CPU cost of command processing, virtual
 texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
 shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
 after switching commits to refresh the Git ID in a cached build.
 Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
 There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
 decal collision, mip selection or the frequency of texture checks.
+
+## CPU changes in 0.5.4
+
+The Switch build with GCC 11+ inlines ARMv8.0 atomic sequences for the recompiled
+game. This removes runtime helper dispatch where GCC would otherwise emit it.
+Changing this option recompiles the generated code. Use -DWTNO_INLINE_ATOMICS=OFF
+at CMake configure time for an A/B test. The guest settings sync still checks the
+mapped values on each swap, including after a level reload. It only stores changes.
 
 ## Settings and compatibility
 
@@ -44,7 +52,9 @@ validate the Switch GPU, texture residency in the game, or actual displayed FPS.
 ## Frame timing on Switch
 
 Create an empty wtno_perf.flag beside the NRO before launch. Leave telemetria.flag
-absent for timings. Look for [wtno-perf] in the INFO log. Remove the flag and
+absent for timings. Read logs/rex/wtno_perf.log or look for [wtno-perf] in the INFO log.
+The dedicated file starts with the build ID, is replaced at the next profiled launch
+and receives the timing records on the SDK's SD writer thread. Remove the flag and
 restart after testing. Per-draw format histograms now run only with full telemetry.
 
 Every 60 swaps, mean_ms is the mean interval. The other times are mean wall
@@ -70,3 +80,33 @@ Compare idle, repeated turns in a new area, sustained fire while stationary, the
 together. Repeat on a warm cache. Discard windows spanning loads or pauses.
 Check matching screenshots for delayed texture detail, seams, missing impact marks,
 lighting and smoke. Also check for missing or cut-off dialogue during combat.
+
+## Find CPU hotspots on Switch
+
+For a separate diagnostic run, place an empty wtno_cpu.flag beside the NRO.
+Leave telemetria.flag absent. The CPU flag enables the timing file too. After
+about ten seconds the ring thread enables the SDK stack sampler once. This
+pauses individual threads briefly and can affect FPS. Measure baseline speed
+in a separate run with only wtno_perf.flag.
+
+Reproduce the slowdown for 60 seconds. Copy logs/rex/rex_perfil.log and
+logs/rex/wtno_perf.log before launching again. Remove wtno_cpu.flag and
+restart to stop sampling. Keep the original unstripped executable on the build
+machine. A rebuild can change function addresses even at the same commit.
+
+From the repository root, use the last six ten-second windows of the captured
+profile. Adjust --last if the action occurred earlier. The command assumes
+the copied log is in the current directory.
+
+~~~sh
+python3 wtno/tools/profile_cpu.py rex_perfil.log --last 6 --elf wtno/out/sw/wtno > hotspots.txt
+~~~
+
+The ELF must match the NRO exactly. Use --addr2line to specify the devkitA64
+tool if needed. Omit --elf for thread totals and raw offsets. Share hotspots.txt
+and wtno_perf.log for diagnosis. No executable or game files are needed.
+
+Thread CPU uses 100% per core. Share is relative to all reported process CPU.
+PC hits are estimates from rounded, truncated histograms that omit kernel waits.
+Use them to rank functions within one thread. A thread name or ID alone cannot
+establish whether it was transcoding textures, simulating gameplay or polling.

@@ -513,11 +513,16 @@ bool Filtro(size_t ranura, uint64_t botones) {
 }
 
 inline void EscribirCVar(rex::memory::Memory* mem, uint32_t addr, int32_t valor) {
-  *mem->TranslateVirtual<uint32_t*>(addr) = __builtin_bswap32(static_cast<uint32_t>(valor));
+  // Guest workers read these settings throughout the frame. Recheck every
+  // swap so the guest can reset them on a level load, but avoid dirtying
+  // shared cache lines while the settings already match.
+  volatile uint32_t* slot = mem->TranslateVirtual<uint32_t*>(addr);
+  const uint32_t encoded = __builtin_bswap32(static_cast<uint32_t>(valor));
+  if (*slot != encoded) *slot = encoded;
 }
 
 inline void EscribirCVarFloat(rex::memory::Memory* mem, uint32_t addr, float valor) {
-  *mem->TranslateVirtual<uint32_t*>(addr) = __builtin_bswap32(std::bit_cast<uint32_t>(valor));
+  EscribirCVar(mem, addr, std::bit_cast<int32_t>(valor));
 }
 
 // FXAA, AMD FSR 1.0, brightness and gamma in the output pass.

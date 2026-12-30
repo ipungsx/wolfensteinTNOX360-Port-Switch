@@ -50,7 +50,15 @@ endif()
 target_include_directories(wtno PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
                            ${REXSDK_DIR}/thirdparty/xxHash)
 
-set(WTNO_VERSION "0.5.3")
+# The Switch CPU uses ARMv8.0 exclusive loads/stores. Avoid a runtime
+# dispatch to an out-of-line helper in recompiled lwarx/stwcx. loops.
+option(WTNO_INLINE_ATOMICS "Inline guest atomics on Switch" ON)
+if(WTNO_INLINE_ATOMICS AND REXGLUE_PLATFORM_SWITCH AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 11)
+    target_compile_options(wtno_recomp PRIVATE -mno-outline-atomics)
+endif()
+
+set(WTNO_VERSION "0.5.4")
 execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 OUTPUT_VARIABLE WTNO_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT WTNO_COMMIT)

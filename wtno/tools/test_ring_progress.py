@@ -27,8 +27,7 @@ source = r"""
 #include <unordered_map>
 #define WTNO_DEKO3D 1
 #define REXLOG_WARN(...) ((void)0)
-template<class... Args> void log_test(const char*, Args...){}
-#define REXLOG_INFO log_test
+namespace fmt { template<class... Args> int format(const char*, Args...){return 1;} }
 using namespace std::chrono_literals;
 struct Clock : std::chrono::steady_clock {
   static inline time_point t{1s};
@@ -81,6 +80,8 @@ struct Probe {
   uint32_t Register(unsigned p){ return registers_[p]; }
   int attempts=0, packets=0;
   void Report(){}
+  unsigned reports=0;
+  void LogPerf(int n){ reports+=n; }
   bool Packet(Reader& r,int){
     assert(++attempts < 10);
     if(r.Pending()<3) return false;
@@ -123,6 +124,7 @@ void test_ring(){
     p.MeasureSwapInterval(Clock::now());
     Clock::t+=20ms;
   }
+  assert(p.reports==6);
   assert(!p.perf_count_ && !p.phase_ns_ && !p.phases_.partials);
 }
 void test_wait(){

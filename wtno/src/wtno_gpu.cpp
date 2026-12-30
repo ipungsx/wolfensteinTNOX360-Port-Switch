@@ -78,6 +78,11 @@
 
 #include "wtno_shaders.h"
 
+// Provided by SDK patch 0003. A CPU profile does not require screenshots,
+// draw dumps or debug controller shortcuts.
+extern "C" bool RexSwitchPerfStacksActive(void);
+extern "C" bool RexSwitchPerfToggleStacks(void);
+
 // xxHash reads with memcpy under GCC's strict aliasing (see shaders/ds_shader_library.cpp).
 #undef XXH_FORCE_MEMORY_ACCESS
 #define XXH_FORCE_MEMORY_ACCESS 0
@@ -322,14 +327,27 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     REXCVAR_SET(nfsmw_nativo_ps_solo_alfa, false);
     REXCVAR_SET(nfsmw_dk_sombras_sesgo_pitch, 960);
     rex::x360::g_ancho_escena.store(1200, std::memory_order_relaxed);
-    // Telemetry (automatic captures, frame dumps, per-draw traces of light frames, CPU stack sampling) only with
-    // telemetria.flag next to the NRO: it costs frames (the stack sampler stops every thread each millisecond).
+    // Full telemetry is expensive. Keep CPU sampling and swap timing independently opt-in.
     {
       std::error_code ec;
       // (A release build ignores it: CMakeLists.txt, WTNO_DEPURACION.)
       telemetry_ = WTNO_DEPURACION && std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "telemetria.flag", ec);
       const auto folder = rex::filesystem::GetExecutableFolder() / "logs" / "rex";
-      measure_swaps_ = std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "wtno_perf.flag", ec);
+      cpu_profile_ = std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "wtno_cpu.flag", ec);
+      measure_swaps_ = cpu_profile_ ||
+          std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "wtno_perf.flag", ec);
+      if (measure_swaps_) {
+        std::filesystem::create_directories(folder, ec);
+        perf_path_ = folder / "wtno_perf.log";
+        if (FILE* f = std::fopen(perf_path_.string().c_str(), "wb")) {
+          std::fprintf(f, "wtno-nx %s (commit %s) cpu_flag=%d telemetry=%d\n",
+                       WTNO_VERSION, WTNO_COMMIT, int(cpu_profile_), int(telemetry_));
+          std::fclose(f);
+        } else {
+          REXLOG_WARN("[wtno-perf] cannot open {}", perf_path_.string());
+          perf_path_.clear();
+        }
+      }
       const auto stack_flag = folder / "perfil_pilas.flag";
       if (telemetry_ && REXCVAR_GET(wtno_perfil_pilas)) {
         std::filesystem::create_directories(folder, ec);
@@ -712,6 +730,14 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     }
     const double seconds = std::chrono::duration<double>(now - last_report_).count();
     last_report_ = now;
+#if WTNO_DEKO3D
+    // Start once after SDK warm-up (8 s). The SDK reads its startup flag
+    // only once, so writing it during GPU setup alone would race that read.
+    if (cpu_profile_) {
+      cpu_profile_ = false;
+      if (!RexSwitchPerfStacksActive()) RexSwitchPerfToggleStacks();
+    }
+#endif
     REXLOG_INFO("[gpu] {:.1f} s: {} swaps ({:.1f}/s), {} draws, {} packets, {} vblanks, {} waits cut short",
                 seconds, swaps_ - reported_swaps_, double(swaps_ - reported_swaps_) / seconds,
                 draws_ - reported_draws_, packets_ - reported_packets_,
@@ -2168,6 +2194,20 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
   static constexpr uint32_t kTraceMaxLines = 400;
 
+  bool cpu_profile_ = false;
+  std::filesystem::path perf_path_;
+  void LogPerf(std::string line) {
+    REXLOG_INFO("{}", line);
+    if (perf_path_.empty()) return;
+    line.push_back('\n');
+    rex::x360::EncolarEscrituraSd([path = perf_path_, entry = std::move(line)] {
+      if (FILE* f = std::fopen(path.string().c_str(), "ab")) {
+        std::fwrite(entry.data(), 1, entry.size(), f);
+        std::fclose(f);
+      }
+    });
+  }
+
   // Diagnostic only. Ring swap intervals include pacing and presentation waits.
   Clock::time_point last_perf_swap_{};
   std::array<int64_t, 300> perf_ns_{};
@@ -2189,11 +2229,11 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     phase_3d_ += frame_.draws >= 60;
     if (perf_count_ % 60 == 0) {
       const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count() / 60; };
-      REXLOG_INFO("[wtno-perf] n=60 draws_ge60={} mean_ms={:.2f} ring_idle_ms={:.2f} uploads_ms={:.2f} "
+      LogPerf(fmt::format("[wtno-perf] n=60 draws_ge60={} mean_ms={:.2f} ring_idle_ms={:.2f} uploads_ms={:.2f} "
                   "present_ms={:.2f} pace_ms={:.2f} reg_mem_ms={:.2f} partials={} zpd_polls={} "
                   "ps_hits={} ps_words_saved={}", phase_3d_, phase_ns_ / 60e6, ms(phases_.idle),
                   ms(phases_.uploads), ms(phases_.present), ms(phases_.pace), ms(phases_.reg_mem),
-                  phases_.partials, phases_.zpd_polls, phases_.ps_hits, phases_.ps_words_saved);
+                  phases_.partials, phases_.zpd_polls, phases_.ps_hits, phases_.ps_words_saved));
       phases_ = {};
       phase_ns_ = 0;
       phase_3d_ = 0;
@@ -2206,9 +2246,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       sum += ns;
       slow += ns > 25000000;
     }
-    REXLOG_INFO("[wtno-perf] n=300 draws_ge60={} swaps_s={:.2f} p50_ms={:.3f} p95_ms={:.3f} "
+    LogPerf(fmt::format("[wtno-perf] n=300 draws_ge60={} swaps_s={:.2f} p50_ms={:.3f} p95_ms={:.3f} "
                 "p99_ms={:.3f} max_ms={:.3f} over25ms={}", perf_3d_, 300.0e9 / std::max<int64_t>(sum, 1),
-                perf_ns_[149] / 1e6, perf_ns_[284] / 1e6, perf_ns_[296] / 1e6, perf_ns_[299] / 1e6, slow);
+                perf_ns_[149] / 1e6, perf_ns_[284] / 1e6, perf_ns_[296] / 1e6, perf_ns_[299] / 1e6, slow));
     perf_count_ = 0;
     perf_3d_ = 0;
   }
