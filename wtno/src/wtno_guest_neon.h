@@ -85,6 +85,55 @@ inline float LoadBEFloat(const volatile void* ptr) {
   return value;
 }
 
+// Direct guest stores can start on any byte. Describe the touched bytes
+// without assuming host alignment or aliasing them as an aligned scalar.
+template <typename T>
+struct __attribute__((packed, may_alias)) StoreSlot {
+  T value;
+};
+
+inline void StoreBEFloat(volatile void* ptr, float value) {
+  // stfs/stfsx: the original conversion has already rounded to float.
+  // Reverse the bits in a SIMD register and issue one 4-byte store.
+  asm volatile("rev32 %0.8b, %0.8b\n\tstr %s0, %1"
+               : "+w"(value), "=m"(*static_cast<volatile StoreSlot<uint32_t>*>(ptr)));
+}
+
+inline bool DirectVectorStore(uint32_t ea) {
+  // stvlx/stvrx stay within a single aligned 16-byte guest block.
+  return ea < 0x7FC00000u || (ea >= 0x80000000u && ea < 0xA0000000u);
+}
+
+template <bool Left, typename T>
+inline void StoreChunk(uint8_t*& dst, const uint8_t*& src) {
+  if constexpr (Left) src -= sizeof(T);
+  else dst -= sizeof(T);
+  T x;
+  __builtin_memcpy(&x, src, sizeof(x));
+  reinterpret_cast<volatile StoreSlot<T>*>(dst)->value = std::byteswap(x);
+  if constexpr (Left) dst += sizeof(T);
+  else src += sizeof(T);
+}
+
+template <bool Left>
+inline void StorePartial(uint8_t* dst, uint32_t ea, const uint8_t* src) {
+  // Never read the destination or touch bytes outside the requested
+  // interval. Right stores grow backwards from ea, excluding ea itself.
+  const unsigned n = Left ? 16 - (ea & 15) : ea & 15;
+  if constexpr (Left) {
+    if (n == 16) {
+      const auto v = vrev64q_u8(vld1q_u8(src));
+      reinterpret_cast<volatile StoreSlot<uint8x16_t>*>(dst)->value = vextq_u8(v, v, 8);
+      return;
+    }
+    src += 16;
+  }
+  if (n & 8) StoreChunk<Left, uint64_t>(dst, src);
+  if (n & 4) StoreChunk<Left, uint32_t>(dst, src);
+  if (n & 2) StoreChunk<Left, uint16_t>(dst, src);
+  if (n & 1) StoreChunk<Left, uint8_t>(dst, src);
+}
+
 template <bool Arithmetic>
 inline void ShiftRight(uint8_t* dst, const uint8_t* src, const uint8_t* control) {
   // Read both operands before writing. The guest can reuse either as dst.

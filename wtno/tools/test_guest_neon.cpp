@@ -28,6 +28,10 @@ static void verify(V fast, V reference, const char* what) {
 
 int main() {
   using namespace wtno::vmx;
+  for (uint32_t ea : {0u, 0x7FBFFFFFu, 0x80000000u, 0x9FFFFFFFu})
+    scalar(DirectVectorStore(ea), 1, "guest RAM");
+  for (uint32_t ea : {0x7FC00000u, 0x7FFFFFFFu, 0xA0000000u, 0xFFFFFFFFu})
+    scalar(DirectVectorStore(ea), 0, "byte fallback");
   auto test_cas = []<typename T>(T initial) {
     T word = initial;
     const auto reservation = static_cast<std::make_signed_t<T>>(initial);
@@ -88,6 +92,26 @@ int main() {
     scalar(Lane<4>(src.data(), k), words[3 - ((k & 15) >> 2)], "stvewx");
     scalar(Lane<2>(src.data(), k), halves[7 - ((k & 15) >> 1)], "stvehx");
     scalar(std::bit_cast<uint32_t>(LoadBEFloat(src.data())), __builtin_bswap32(words[0]), "lfs");
+    const unsigned offset = k & 15;
+    // Prefix and suffix sentinels detect writes past either endpoint.
+    for (unsigned op = 0; op < 3; ++op) {
+      alignas(16) std::array<uint8_t, 48> mem;
+      mem.fill(0xA5);
+      auto ref = mem;
+      const unsigned p = 16 + offset;
+      if (op == 0) {
+        for (unsigned i = 0; i < 16-offset; ++i) ref[p+i] = src[15-i];
+        StorePartial<true>(mem.data()+p, k, src.data());
+      } else if (op == 1) {
+        for (unsigned i = 0; i < offset; ++i) ref[p-i-1] = src[i];
+        StorePartial<false>(mem.data()+p, k, src.data());
+      } else {
+        const auto swapped = __builtin_bswap32(words[0]);
+        std::memcpy(ref.data()+p, &swapped, 4);
+        StoreBEFloat(mem.data()+p, std::bit_cast<float>(words[0]));
+      }
+      scalar(mem == ref, 1, op == 0 ? "stvlx" : op == 1 ? "stvrx" : "stfs");
+    }
     // Check aliasing with each input.
     auto copy = src;
     ShiftRight<false>(copy.data(), copy.data(), ctrl.data());

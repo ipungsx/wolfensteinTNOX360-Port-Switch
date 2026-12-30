@@ -77,6 +77,17 @@ void test_ring() {
     uint32_t index=banks[run%9], n=rng()%257, pos=rng()%768;
     uint32_t mask=run%2 ? 1023u : 0u;
     if (mask && run%3==0) pos=1021;
+    Reader packet{buf.data(),mask,pos,pos+n}, old=packet;
+    std::vector<uint32_t> output(n+2,0x12345678);
+    packet.ReadShader(output.data()+1,n);
+    for (unsigned i=0;i<n;++i) assert(output[1+i]==old.Read());
+    assert(packet.pos==old.pos && output.front()==0x12345678 && output.back()==0x12345678);
+    unsigned changed=0;
+    for (unsigned i=0;i<n;++i) if (i%3==0) {
+      output[1+i]^=1; ++changed;
+    }
+    if (pos+n<=1024)
+      assert(Reader::CopyWords<true>(output.data()+1,buf.data()+pos*4,n)==changed);
     for (unsigned repeat=0; repeat<2; ++repeat) {
       Reader a{buf.data(),mask,pos,pos+n}, b=a;
       fast.WriteRange(index,n,a);
@@ -166,7 +177,7 @@ void test_profile() {
 }
 int main(){
   test_ring(); test_colors(); test_strips(); test_profile();
-  puts("PASS: 20000 register ranges, 131072 RGB565 conversions, 130 pitched mips, 256 dirty masks, 4 profiles");
+  puts("PASS: 10000 shader packets, 20000 register ranges, 131072 RGB565 conversions, 130 pitched mips, 256 dirty masks, 4 profiles");
 }
 """
 with tempfile.TemporaryDirectory() as d:

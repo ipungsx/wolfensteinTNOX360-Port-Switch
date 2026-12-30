@@ -25,6 +25,9 @@ source = r"""
 #include <functional>
 #include <mutex>
 #include <unordered_map>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #define WTNO_DEKO3D 1
 #define REXLOG_WARN(...) ((void)0)
 namespace fmt { template<class... Args> int format(const char*, Args...){return 1;} }

@@ -74,11 +74,29 @@ for field, width, lane, shift in [(16, 2, 7, 1), (32, 4, 3, 2)]:
     wrong = store.replace(b"0xF", b"0x7")
     assert optimize(wrong, Counter()) == wrong
 for addr in (b"ctx.r4.u32 + -8", b"r11.u32 + ctx.r8.u32"):
+    stfs = b"temp.f32 = float(ctx.f2.f64);\r\n\tREX_STORE_U32(" + addr + b", temp.u32);"
+    assert optimize(stfs, Counter()) == (b"temp.f32 = float(ctx.f2.f64);\r\n\t"
+                                         b"wtno::vmx::StoreBEFloat(REX_RAW_ADDR(" + addr + b"), temp.f32);")
+    for bad in (stfs.replace(b"REX_STORE", b"REX_MM_STORE"), stfs.replace(b"temp.u32", b"r3.u32")):
+        assert optimize(bad, Counter()) == bad
     lfs = b"temp.u32 = REX_LOAD_U32(" + addr + b");\n\tctx.f0.f64 = double(temp.f32);"
     assert optimize(lfs, Counter()) == (b"temp.f32 = wtno::vmx::LoadBEFloat(REX_RAW_ADDR(" + addr +
                                         b"));\n\tctx.f0.f64 = double(temp.f32);")
     for bad in (lfs.replace(b"REX_LOAD", b"REX_MM_LOAD"), lfs.replace(b"temp.f32", b"temp.s32")):
         assert optimize(bad, Counter()) == bad
+
+for side, limit, body in (
+        (b"true", b"(16 - (ea & 0xF))", b"ea + i, ctx.v3.u8[15 - i]"),
+        (b"false", b"(ea & 0xF)", b"ea - i - 1, v30.u8[i]")):
+    for eol in (b"\n", b"\r\n"):
+        loop = (b"\tfor (size_t i = 0; i < " + limit + b"; i++)" + eol +
+                b"\t\tREX_STORE_U8(" + body + b");")
+        fast = optimize(loop, Counter())
+        assert b"DirectVectorStore(ea)" in fast and b"StorePartial<" + side + b">(" in fast
+        assert b"else " + loop.lstrip() in fast and optimize(fast, Counter()) == fast
+        for bad in (loop.replace(b"0xF", b"0x7"), loop.replace(b"REX_STORE", b"REX_MM_STORE"),
+                    loop.replace(b"u8[", b"u8[1 + ")):
+            assert optimize(bad, Counter()) == bad
 
 poll = b"""DEFINE_REX_FUNC(sub_82001010) {
 loc_82001010:

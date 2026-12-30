@@ -69,6 +69,27 @@ LFS = re.compile(
     rb"\btemp\.u32 = REX_LOAD_U32\((" + GPR + rb"\.u32 \+ (?:-?[0-9]+|" +
     GPR + rb"\.u32))\);(?=" + NL + rb"(?:ctx\.)?f[0-9]+\.f64 = double\(temp\.f32\);)"
 )
+STFS = re.compile(
+    rb"(\btemp\.f32 = float\((?:ctx\.)?f[0-9]+\.f64\);" + NL + rb")"
+    rb"REX_STORE_U32\((" + GPR + rb"\.u32 \+ (?:-?[0-9]+|" + GPR + rb"\.u32)), temp\.u32\);"
+)
+STORE_SIDES = [
+    (side, re.compile(
+        rb"(?m)^([ \t]*)(for \(size_t i = 0; i < " + limit + rb"; i\+\+\)" +
+        NL + rb"REX_STORE_U8\(" + addr + rb", (" + VR + rb")\.u8\[" + lane + rb"\]\);)[ \t]*(?=\r?$)"
+    ))
+    for side, limit, addr, lane in (
+        (b"true", rb"\(16 - \(ea & 0xF\)\)", rb"ea \+ i", rb"15 - i"),
+        (b"false", rb"\(ea & 0xF\)", rb"ea - i - 1", rb"i"),
+    )
+]
+
+
+def partial_store(m, side):
+    # Keep the byte loop for non-RAM addresses. Prefixing it with 'else'
+    # also prevents matching it again on a second pass.
+    return (m[1] + b"{ if (wtno::vmx::DirectVectorStore(ea)) wtno::vmx::StorePartial<" +
+            side + b">(REX_RAW_ADDR(ea), ea, " + m[3] + b".u8); else " + m[2] + b" }")
 
 # Only wait while equal to a constant. No bne (which can observe changing
 # values), calls, additional labels, counters, MMIO or atomic operations.
@@ -195,6 +216,13 @@ def optimize_guest(data, counts):
     if b"double(temp.f32)" in data:
         data, n = LFS.subn(rb"temp.f32 = wtno::vmx::LoadBEFloat(REX_RAW_ADDR(\1));", data)
         counts["load_float"] += n
+    if b"temp.f32 = float(" in data:
+        data, n = STFS.subn(rb"\1wtno::vmx::StoreBEFloat(REX_RAW_ADDR(\2), temp.f32);", data)
+        counts["store_float"] += n
+    if b"for (size_t i = 0; i < " in data:
+        for side, pattern in STORE_SIDES:
+            data, n = pattern.subn(lambda m: partial_store(m, side), data)
+            counts["store_partial"] += n
     return data
 
 

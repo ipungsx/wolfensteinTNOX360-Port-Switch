@@ -1,12 +1,81 @@
 # Render-path performance testing
 
-Version 0.5.7 on this branch targets the CPU cost of command processing, virtual
-texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
+Version 0.5.8 on this branch targets CPU work in draw submission, geometry,
+virtual texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
 shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
 after switching commits to refresh the Git ID in a cached build.
 Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
 There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
 decal collision, mip selection or the frequency of texture checks.
+
+## Geometry and shader updates in 0.5.8
+
+The new work targets CPU submission during motion and combat. It changes no
+clock request, draw count, animation frequency, graphics preset or frame cap.
+It adds no frames. For a clean comparison, use 0.5.7 at 13dba42918 and this
+build at the same checkpoint. Check the version in the graphics menu. In
+particular, repeat the view toward the crew and then the view out of the
+cockpit, followed by the same sustained firefight with a warm shader cache.
+Compare the p95 and p99 swap intervals, changes of view, weapon effects,
+moving meshes and shadows. There is no on-device FPS result for 0.5.8 yet.
+
+From the repository root run `RECONFIGURE=1 bash wtno/tools/build_linux.sh`.
+A stamped SDK at 0057, 0058 or 0059 can advance to 0060 if the affected
+files match the expected revisions. Keep any modified SDK in a separate
+checkout. The build still needs the locally generated guest and devkitPro.
+
+- The PM4 reader converts contiguous words in groups of four and splits
+  immediate shader code at a ring wrap. The constant bank path still
+  counts each changed word. Other register writes keep their side effects.
+- Patch 0060 converts eight indices per NEON group on the 32-bit output
+  path. It respects paired halfword order, the original restart test and
+  the 24-bit offset wrap. The scalar tail preserves the odd page-end case.
+  Ring uploads reuse the earlier vertex bounds. Geometry store admission
+  still computes and saves bounds together with the converted indices.
+- Shader constant comparisons track runs across eight-register groups.
+  The same offsets and payloads go to deko3d, in order. After the first
+  full upload, the shared block omits comparisons of its 64 leading zero
+  words. This assumes the shared layout in this pinned SDK.
+- The generated mirror keeps the original rounding of stfs/stfsx, then
+  reverses and stores the float in the SIMD register file. Partial vector
+  stores into ordinary RAM use disjoint chunks with no destination reads.
+  Other ranges keep the original byte loop. Check the store_float and
+  store_partial counts at configure time. An absent pattern has no effect.
+
+### Isolated conversion test
+
+AArch64 instructions in the 32-bit output conversion of 4096 indices,
+including vertex range calculation. Each input used an offset of 0xFFFFFE.
+The 16-bit input used k8in16 and the 32-bit input used k8in32. These
+tests exclude the common direct 16-bit output path. GCC 14.2 at -O3 under
+QEMU Cortex-A57 gave matching checksums for each pair. This measures
+instructions inside one routine. Its share of a full frame on Switch is
+unknown and no frame time or game FPS can be inferred from the counts.
+
+| Input | Primitive restart | 0.5.7 | 0.5.8 |
+| --- | --- | ---: | ---: |
+| 16-bit | Off | 102415 | 10786 |
+| 16-bit | On | 100835 | 14883 |
+| 32-bit | Off | 77837 | 12835 |
+| 32-bit | On | 76890 | 15909 |
+
+Run the following after applying patch 0060. The first two commands use
+a Linux host compiler by default. The trace uses an AArch64 Linux GCC
+toolchain and QEMU. The comparison copies one file into a temporary tree
+and reverses 0060 on that copy. It leaves the build SDK intact.
+
+~~~sh
+python3 -B wtno/tools/test_draw_paths.py
+python3 -B wtno/tools/test_render_paths.py
+old=$(mktemp -d)
+mkdir -p "$old/src/x360/deko"
+cp sdk/src/x360/deko/dibujos.cpp "$old/src/x360/deko/"
+git -C "$old" apply -R "$PWD"/wtno/sdk-patches/0060-deko3d-draw-data.patch
+export TEST_CXXFLAGS="-static -mtune=cortex-a57 -march=armv8-a+crc+crypto -mno-outline-atomics"
+python3 -B wtno/tools/trace_draw_paths.py "$old"
+python3 -B wtno/tools/trace_draw_paths.py
+CXX=aarch64-linux-gnu-g++ TEST_RUNNER="qemu-aarch64 -cpu cortex-a57" python3 -B wtno/tools/test_draw_paths.py
+~~~
 
 ## Combat CPU changes in 0.5.7
 

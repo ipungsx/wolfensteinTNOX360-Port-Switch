@@ -41,6 +41,9 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include <rex/graphics/registers.h>
 #include <rex/graphics/xenos.h>
@@ -244,6 +247,39 @@ struct Reader {
     return value;
   }
   void Skip(uint32_t words) { pos = mask ? ((pos + words) & mask) : (pos + words); }
+
+  // Only for contiguous RAM feeding a separate host buffer. Shader code
+  // needs just the endian conversion. Constant banks also count changes.
+  template <bool Count>
+  static uint32_t CopyWords(uint32_t* dst, const uint8_t* src, uint32_t words) {
+    uint32_t changes = 0, i = 0;
+#if defined(__aarch64__)
+    uint32x4_t equal = vdupq_n_u32(0);
+    for (; i + 4 <= words; i += 4) {
+      const auto v = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(src + size_t(i) * 4)));
+      if constexpr (Count) equal = vaddq_u32(equal, vceqq_u32(vld1q_u32(dst + i), v));
+      vst1q_u32(dst + i, v);
+    }
+    // Each matching lane adds UINT32_MAX, i.e. subtracts one modulo 2^32.
+    if constexpr (Count) changes = i + vaddvq_u32(equal);
+#endif
+    for (; i < words; ++i) {
+      const uint32_t v = rex::memory::load_and_swap<uint32_t>(src + size_t(i) * 4);
+      if constexpr (Count) changes += dst[i] != v;
+      dst[i] = v;
+    }
+    return changes;
+  }
+
+  void ReadShader(uint32_t* dst, uint32_t words) {
+    while (words) {
+      const uint32_t n = mask ? std::min(words, mask - pos + 1) : words;
+      CopyWords<false>(dst, base + size_t(pos) * 4, n);
+      Skip(n);
+      dst += n;
+      words -= n;
+    }
+  }
 };
 
 bool Compare(uint32_t info, uint32_t value, uint32_t reference) {
@@ -537,12 +573,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       if (words <= end - index) {
         const uint8_t* src = data.base + size_t(data.pos) * 4;
         uint32_t* dst = registers_.data() + index;
-        uint32_t changes = 0;
-        for (uint32_t i = 0; i < words; ++i) {
-          const uint32_t value = rex::memory::load_and_swap<uint32_t>(src + size_t(i) * 4);
-          changes += dst[i] != value;
-          dst[i] = value;
-        }
+        const uint32_t changes = Reader::CopyWords<true>(dst, src, words);
         if (index < 0x4400) generacion_constantes_vs_ += changes;
         else if (index < 0x4800) generacion_constantes_ps_ += changes;
         else generacion_fetch_ += changes;
@@ -1271,9 +1302,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
           }
         }
         microcode_.resize(words);
-        for (uint32_t i = 0; i < words; ++i) {
-          microcode_[i] = rex::memory::load_and_swap<uint32_t>(source + size_t(i) * 4);
-        }
+        Reader::CopyWords<false>(microcode_.data(), source, words);
         ShaderLoaded(type, physical);
         break;
       }
@@ -1284,9 +1313,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         const uint32_t words = data.Read() & 0xFFFF;
         if (type > 1 || !words || words > count - 2) break;
         microcode_.resize(words);
-        for (uint32_t i = 0; i < words; ++i) {
-          microcode_[i] = data.Read();
-        }
+        data.ReadShader(microcode_.data(), words);
         ShaderLoaded(type, 0);
         break;
       }

@@ -35,29 +35,35 @@ fi
 PATCH_STAMP=wtno/out/sdk-patches.stamp
 PATCHES=("$ROOT"/wtno/sdk-patches/*.patch)
 PATCH_HASH="$(cat "${PATCHES[@]}" | sha256sum | cut -d' ' -f1)"
-# Only advance known 0057/0058 installs. Check the old series stamp and
-# each affected source before asking git to apply the delta in one operation.
+# Only advance known 0057..0059 installs. Validate the stamp and each
+# affected SDK file before applying any part of an upgrade.
 UPGRADE=()
 can_upgrade_sdk() {
-  local last=$((${#PATCHES[@]} - 1)) prev=$((${#PATCHES[@]} - 2)) old
-  [[ -f "$PATCH_STAMP" && ${PATCHES[last]} == */0059-xma-single-packet.patch &&
-     ${PATCHES[prev]} == */0058-deko3d-neon-vt-mips.patch ]] || return 1
+  local last=$((${#PATCHES[@]} - 1)) start old
+  [[ -f "$PATCH_STAMP" && ${PATCHES[last]} == */0060-deko3d-draw-data.patch &&
+     ${PATCHES[last-1]} == */0059-xma-single-packet.patch &&
+     ${PATCHES[last-2]} == */0058-deko3d-neon-vt-mips.patch ]] || return 1
   old=$(cat "$PATCH_STAMP")
-  if [[ $old == "$(cat "${PATCHES[@]:0:last}" | sha256sum | cut -d' ' -f1)" ]]; then
-    UPGRADE=("${PATCHES[last]}")
-  elif [[ $old == "$(cat "${PATCHES[@]:0:prev}" | sha256sum | cut -d' ' -f1)" ]]; then
+  for ((start=last; start>=last-2; --start)); do
+    if [[ $old == "$(cat "${PATCHES[@]:0:start}" | sha256sum | cut -d' ' -f1)" ]]; then
+      break
+    fi
+  done
+  (( start >= last-2 )) || return 1
+  if (( start == last-2 )); then
     [[ $(sha256sum sdk/src/x360/deko/texturas.cpp | cut -d' ' -f1) == b62f9bcb53f865c9e7ef48c7a61cf539e780510a5fcf04dcb5d1b03a0d6012a8 ]] || return 1
-    UPGRADE=("${PATCHES[prev]}" "${PATCHES[last]}")
-  else
-    return 1
   fi
-  [[ $(sha256sum sdk/src/audio/xma_context.cpp | cut -d' ' -f1) == 845665d00d8ae99e930c27c510645e15c130816775936173c4f9ea397dd4eebe ]] &&
-    git -C sdk apply --check "${UPGRADE[@]}"
+  if (( start <= last-1 )); then
+    [[ $(sha256sum sdk/src/audio/xma_context.cpp | cut -d' ' -f1) == 845665d00d8ae99e930c27c510645e15c130816775936173c4f9ea397dd4eebe ]] || return 1
+  fi
+  [[ $(sha256sum sdk/src/x360/deko/dibujos.cpp | cut -d' ' -f1) == 59d3bd21446d78cb195b783580633255c7ec051519ae29e90097cd6b68fea502 ]] || return 1
+  UPGRADE=("${PATCHES[@]:start}")
+  git -C sdk apply --check "${UPGRADE[@]}"
 }
 if [ -f "$PATCH_STAMP" ] && [ "$(cat "$PATCH_STAMP")" = "$PATCH_HASH" ]; then
   echo "== sdk patches already applied"
 elif can_upgrade_sdk; then
-  echo "== updating SDK through patch 0059"
+  echo "== updating SDK through patch 0060"
   git -C sdk apply "${UPGRADE[@]}"
   echo "$PATCH_HASH" > "$PATCH_STAMP"
   RECONFIGURE=1

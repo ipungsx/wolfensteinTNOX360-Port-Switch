@@ -1,0 +1,226 @@
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -134,46 +134,63 @@
+ // copied to `sombra`; runs of changed registers go in one push. Returns the registers pushed.
+ uint32_t EmpujarDiferencias(DkCmdBuf cmd, DkGpuAddr bloque, uint32_t tam_bloque, const uint32_t* actual,
+                             uint32_t* sombra, uint32_t desde, uint32_t hasta, uint64_t& empujes) {
+-  auto iguales = [&](uint32_t r) {
+-    uint64_t a[2], b[2];
+-    std::memcpy(a, actual + r * 4, 16);
+-    std::memcpy(b, sombra + r * 4, 16);
+-    return a[0] == b[0] && a[1] == b[1];
+-  };
+   uint32_t empujados = 0;
+   const uint32_t fin = hasta / 16;
+-  for (uint32_t r = desde / 16; r < fin;) {
++  uint32_t inicio = fin;  // No pending run.
++  auto cerrar = [&](uint32_t end) {
++    if (inicio == fin) return;
++    const uint32_t bytes = (end - inicio) * 16;
++    dkCmdBufPushConstants(cmd, bloque, tam_bloque, inicio * 16, bytes, actual + inicio * 4);
++    std::memcpy(sombra + inicio * 4, actual + inicio * 4, bytes);
++    empujados += end - inicio;
++    ++empujes;
++    inicio = fin;
++  };
++  uint32_t r = desde / 16;
+ #if defined(__aarch64__)
+-    // Four registers (64 bytes) at a time while they are all equal: most of the block does not change between draws.
+-    while (r + 4 <= fin) {
+-      const uint8_t* a = reinterpret_cast<const uint8_t*>(actual + r * 4);
+-      const uint8_t* b = reinterpret_cast<const uint8_t*>(sombra + r * 4);
+-      const uint8x16_t d = vorrq_u8(vorrq_u8(veorq_u8(vld1q_u8(a), vld1q_u8(b)), veorq_u8(vld1q_u8(a + 16), vld1q_u8(b + 16))),
+-                                    vorrq_u8(veorq_u8(vld1q_u8(a + 32), vld1q_u8(b + 32)), veorq_u8(vld1q_u8(a + 48), vld1q_u8(b + 48))));
+-      if (vmaxvq_u8(d) != 0) {
+-        break;
+-      }
+-      r += 4;
+-    }
+-    if (r >= fin) {
+-      break;
++  // Reduce a 16-byte XOR per register. The flags preserve runs across
++  // groups, including the exact push boundaries for mixed changes.
++  auto cuatro = [&](uint32_t base) {
++    auto diferencia = [&](uint32_t j) {
++      return veorq_u32(vld1q_u32(actual + (base + j) * 4), vld1q_u32(sombra + (base + j) * 4));
++    };
++    return vpmaxq_u32(vpmaxq_u32(diferencia(0), diferencia(1)), vpmaxq_u32(diferencia(2), diferencia(3)));
++  };
++  for (; r + 8 <= fin; r += 8) {
++    const auto a = cuatro(r);
++    const auto b = cuatro(r + 4);
++    if (!vmaxvq_u32(vorrq_u32(a, b))) {
++      cerrar(r);
++      continue;
+     }
+-#endif
+-    if (iguales(r)) {
+-      ++r;
++    const auto eq = vmovn_high_u32(vmovn_u32(vceqzq_u32(a)), vceqzq_u32(b));
++    const uint64_t flags = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(eq)), 0);
++    if (!flags) {
++      if (inicio == fin) inicio = r;
+       continue;
+     }
+-    uint32_t f = r + 1;
+-    while (f < fin && !iguales(f)) {
+-      ++f;
+-    }
+-    const uint32_t bytes = (f - r) * 16;
+-    dkCmdBufPushConstants(cmd, bloque, tam_bloque, r * 16, bytes, actual + r * 4);
+-    std::memcpy(sombra + r * 4, actual + r * 4, bytes);
+-    empujados += f - r;
+-    ++empujes;
+-    r = f;
++    // Each equal register contributes eight one bits, each change eight zeros.
++    for (unsigned j = 0; j < 8;) {
++      const uint64_t resto = flags >> (j * 8);
++      if (resto & 1) {
++        cerrar(r + j);
++        j += std::countr_one(resto) / 8;
++      } else {
++        if (inicio == fin) inicio = r + j;
++        j += std::countr_zero(resto) / 8;
++      }
++    }
++  }
++  if (r + 4 <= fin && !vmaxvq_u32(cuatro(r))) {
++    cerrar(r);
++    r += 4;
++  }
++#endif
++  for (; r < fin; ++r) {
++    if (!std::memcmp(actual + r * 4, sombra + r * 4, 16)) cerrar(r);
++    else if (inicio == fin) inicio = r;
+   }
++  cerrar(fin);
+   return empujados;
+ }
+ 
+@@ -263,14 +280,86 @@
+   maximo = mx;
+ }
+ 
++// The ring path already computed vmin/vmax. Stream the common 16-bit
++// upload without reducing it again or reading the CPU-uncached destination.
++void SubirIndices16(const uint8_t* datos, uint32_t cuenta, uint16_t* salida, bool girar) {
++  if (!girar) {
++    std::memcpy(salida, datos, size_t(cuenta) * 2);
++    return;
++  }
++  uint32_t i = 0;
++#if defined(__aarch64__)
++  for (; i + 16 <= cuenta; i += 16) {
++    const auto a = vrev16q_u8(vld1q_u8(datos + size_t(i) * 2));
++    const auto b = vrev16q_u8(vld1q_u8(datos + size_t(i) * 2 + 16));
++    vst1q_u16(salida + i, vreinterpretq_u16_u8(a));
++    vst1q_u16(salida + i + 8, vreinterpretq_u16_u8(b));
++  }
++#endif
++  for (; i < cuenta; ++i) {
++    uint16_t v;
++    std::memcpy(&v, datos + size_t(i) * 2, 2);
++    salida[i] = std::byteswap(v);
++  }
++}
++
+ // The other index cases as 32 bits: 32-bit indices (24 significant bits), any byte order, the restart index (written
+ // as 0xFFFFFFFF, deko3d's restart value) and the index offset (VGT_INDX_OFFSET). minimo > maximo: restarts only.
+-template <bool kEscribir>
++template <bool kEscribir, bool kRango = true>
+ void IndicesDe32(const uint8_t* datos, uint32_t cuenta, bool indices32, xenos::Endian orden, bool reinicio,
+                  uint32_t indice_reinicio, uint32_t desplazamiento, uint32_t* salida, uint32_t& minimo,
+                  uint32_t& maximo) {
+   uint32_t mn = UINT32_MAX, mx = 0;
+-  for (uint32_t i = 0; i < cuenta; ++i) {
++  uint32_t i = 0;
++#if defined(__aarch64__)
++  if (cuenta >= 8) {
++    // Within each DWORD, XOR the byte position with 0, 1, 3 or 2.
++    // Swap before widening halfwords, including paired 16-bit indices.
++    constexpr uint8x16_t lanes = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
++    const uint8_t cambio = orden == xenos::Endian::k8in16 ? 1 : orden == xenos::Endian::k8in32 ? 3
++                         : orden == xenos::Endian::k16in32 ? 2 : 0;
++    const auto perm = veorq_u8(lanes, vdupq_n_u8(cambio));
++    const auto mask = vdupq_n_u32(0x00FFFFFF);
++    const auto offset = vdupq_n_u32(desplazamiento);
++    const auto reset = vdupq_n_u32(indice_reinicio);
++    auto lo = vdupq_n_u32(UINT32_MAX);
++    auto hi = vdupq_n_u32(0);
++    auto convertir = [&](uint32x4_t v, uint32_t pos) {
++      // Restart is tested before the 24-bit wrapping addition. Its
++      // sentinel counts towards neither bound, even in all-reset groups.
++      auto out = vandq_u32(vaddq_u32(v, offset), mask);
++      if (reinicio) {
++        const auto skip = vceqq_u32(v, reset);
++        if constexpr (kRango) hi = vmaxq_u32(hi, vbicq_u32(out, skip));
++        out = vorrq_u32(out, skip);
++      } else if constexpr (kRango) {
++        hi = vmaxq_u32(hi, out);
++      }
++      if constexpr (kRango) lo = vminq_u32(lo, out);
++      if constexpr (kEscribir) vst1q_u32(salida + pos, out);
++    };
++    if (indices32) {
++      for (; i + 8 <= cuenta; i += 8) {
++        const uint8_t* p = datos + size_t(i) * 4;
++        const auto a = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(p), perm));
++        const auto b = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8(p + 16), perm));
++        convertir(vandq_u32(a, mask), i);
++        convertir(vandq_u32(b, mask), i + 4);
++      }
++    } else {
++      for (; i + 8 <= cuenta; i += 8) {
++        const auto v = vreinterpretq_u16_u8(vqtbl1q_u8(vld1q_u8(datos + size_t(i) * 2), perm));
++        convertir(vmovl_u16(vget_low_u16(v)), i);
++        convertir(vmovl_high_u16(v), i + 4);
++      }
++    }
++    if constexpr (kRango) {
++      mn = vminvq_u32(lo);
++      mx = vmaxvq_u32(hi);
++    }
++  }
++#endif
++  for (; i < cuenta; ++i) {
+     uint32_t v;
+     if (indices32) {
+       uint32_t crudo;
+@@ -296,8 +385,10 @@
+       continue;
+     }
+     v = (v + desplazamiento) & 0xFFFFFF;
+-    mn = std::min(mn, v);
+-    mx = std::max(mx, v);
++    if constexpr (kRango) {
++      mn = std::min(mn, v);
++      mx = std::max(mx, v);
++    }
+     if constexpr (kEscribir) {
+       salida[i] = v;
+     }
+@@ -2160,10 +2251,10 @@
+       }
+       uint32_t minimo, maximo;
+       if (indices_de_16) {
+-        IndicesDe16<true>(indices_datos, n_indices, reinterpret_cast<uint16_t*>(s.cpu),
+-                          indices_orden == xenos::Endian::k8in16, minimo, maximo);
++        SubirIndices16(indices_datos, n_indices, reinterpret_cast<uint16_t*>(s.cpu),
++                       indices_orden == xenos::Endian::k8in16);
+       } else {
+-        IndicesDe32<true>(indices_datos, n_indices, indices32, indices_orden, reinicio, indice_reinicio, desplazamiento,
++        IndicesDe32<true, false>(indices_datos, n_indices, indices32, indices_orden, reinicio, indice_reinicio, desplazamiento,
+                           reinterpret_cast<uint32_t*>(s.cpu), minimo, maximo);
+       }
+       dir_indices = s.gpu;
+@@ -2218,8 +2309,9 @@
+           bloque_ps_cubierto_ = bytes_ps;
+         }
+       }
++      // Words 0..63 of compartidas stay zero after the initial full upload.
+       registros_empujados_ += EmpujarDiferencias(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
+-                                                 sombra_compartidas_.data(), 0, sizeof(compartidas), empujes_);
++                                                 sombra_compartidas_.data(), 64 * sizeof(uint32_t), sizeof(compartidas), empujes_);
+     }
+     if (bloque_vs_ != g_.ubo[0]) {
+       dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, bloque_vs_, kUboBytesVs);
