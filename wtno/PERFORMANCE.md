@@ -1,12 +1,39 @@
 # Render-path performance testing
 
-Version 0.5.9 targets CPU work in game threads, vertex conversions and
-voice mixing during combat. The graphics menu (ZL + ZR + Minus)
-shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
-after switching commits to refresh the Git ID in a cached build.
-Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
-There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
-decal collision, mip selection or the frequency of texture checks.
+Version 0.6.1 fixes the Switch hardware hard hang introduced in 0.6.0 while
+preserving the loading-screen idle hang fix, Main Menu flicker fix, and safe
+combat CPU optimizations without sacrificing visual quality. The graphics menu
+(ZL + ZR + Minus) shows the configured version and commit. Use
+`RECONFIGURE=1 wtno/tools/build_linux.sh` after switching commits to refresh
+the Git ID in a cached build.
+
+## Switch boot hang fix and verified changes in 0.6.1
+
+- **Switch boot hard hang fix (`guest_workers.py`, `guest_fastpaths.py`):**
+  Reverted the experimental 0.6.0 ReXGlue v0.10.0 `ATOMIC_V10` (245 inline-asm
+  `AddBE32`/`ExchangeBE32` synchronization rewrites) and `HINT` (`DelayHint()` /
+  `svcSleepThread(0)` injected into 13 OS, D3D, and XAudio2 spinlocks) passes
+  back to the Switch-proven 0.5.9 codegen output.
+- **Loading idle hang fix (`wtno_gpu.cpp`, `wtno_menu.cpp`):** Count real
+  rendered draws (`frame_.sent_draws`, excluding clears and D3D null VS) with
+  15-frame enter (`>= 80`) / 3-frame exit (`< 60`) hysteresis so Main Menu
+  (~40 real draws) never trips 3D gameplay throttles before level loading.
+  Capture the guest engine's true stock values (`vt_maxPPF`,
+  `s_maxEmitterChannels`, `s_reverb`, `jobs_numThreads`) on first swap and
+  leave boot, menu, and loading screens untouched.
+- **Main Menu flicker fix (`wtno_app.h`, `wtno_gpu.cpp`):** Set
+  `nfsmw_dk_geometria_confianza = 1` so dynamic Scaleform/UI vertex buffers are
+  never bound stale on alternating frames, and preserve depth on mode-5
+  stencil-only clears (`depthcontrol 0x8701`).
+- **Safe combat CPU optimizations (`wtno_menu.cpp`, `wtno_cpu.cpp`):**
+  - Set `CVAR_MODIFIED` (`0x20000` at `0x835161CC`) when updating
+    `jobs_numThreads` so `idParallelJobManager` (`sub_82E28B38`) actually
+    applies `wtno_job_threads = 2` during 3D gameplay while keeping stock
+    workers during loading.
+  - Keep the 6 native ARM64 NEON XAudio2 volume/LP mixer hooks (`sub_82F62280`,
+    `sub_82F62468`, `sub_82F62878`, `sub_82F64B30`, `sub_82F64F78`,
+    `sub_82F74490`) with defensive null/bound fallbacks and alignment-free byte
+    vector loads/stores.
 
 ## Combat CPU changes in 0.5.9
 

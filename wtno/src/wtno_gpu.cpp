@@ -919,8 +919,31 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       case xenos::PM4_XE_SWAP: {
         FlushDeferredClears(false);
 #if WTNO_DEKO3D
-        // Snapshot before FrameTraceSwap clears the completed frame.
-        const bool gameplay_frame = frame_.draws >= 60;
+        // Snapshot real rendered draws (excluding clears and D3D null VS) before FrameTraceSwap zeroes frame_.
+        // Main Menu issues ~40 real draws (68 total incl. clears), loading ~4, 3D gameplay 150-450.
+        const uint64_t real_draws = frame_.sent_draws;
+        if (!en_escena_3d_) {
+          if (real_draws >= 80) {
+            if (++escena_enter_streak_ >= 15) {
+              en_escena_3d_ = true;
+              escena_exit_streak_ = 0;
+              REXLOG_INFO("[gpu] 3D gameplay scene active (sent_draws={})", real_draws);
+            }
+          } else {
+            escena_enter_streak_ = 0;
+          }
+        } else {
+          if (real_draws < 60) {
+            if (++escena_exit_streak_ >= 3) {
+              en_escena_3d_ = false;
+              escena_enter_streak_ = 0;
+              REXLOG_INFO("[gpu] 3D gameplay scene inactive (sent_draws={})", real_draws);
+            }
+          } else {
+            escena_exit_streak_ = 0;
+          }
+        }
+        const bool gameplay_frame = en_escena_3d_;
         FrameTraceSwap();
 #endif
         // VdSwap writes "SWAP", the frontbuffer's physical address and its size. The renderer presents whatever is
@@ -1666,6 +1689,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       request.generacion_constantes_ps = ++generacion_constantes_ps_;
     }
     ++enviados_;
+    ++frame_.sent_draws;
     const bool drawn = destinos_->Dibujar(request);
     if (sin_grano) {
       std::memcpy(&registers_[kRegGrano], grano.data(), sizeof(grano));
@@ -1851,6 +1875,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     }
     const uint32_t depth_value = (reversed ? 0u : 0xFFFFFF00u) | stencil;
     constexpr uint32_t kNullCommand = 3u << 20;  // CopyCommand::kNull: clear only, copy nothing
+    // Stencil enabled with Z test and Z write disabled (e.g. depthcontrol 0x8701 in mode 4 or mode 5):
+    // preserve depth and clear only stencil.
+    const bool solo_estencil_efectivo = solo_estencil || ((depth_control & 0x7) == 0x1);
     // The final fight's clear before ghost Nicole's room (multisampled, color and stencil, no depth test or write:
     // depthcontrol 8701): on the Xenos it clears only the room's box, given by the clear's own vertices, which then
     // draws with exactly that box as its scissor. Cleared whole, the scene outside the box was gone and the frame went
@@ -1868,7 +1895,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     const bool diferir = es_8701 && !por_rectangulos;
     std::vector<rex::x360::RegistrosCopia> copias_rectangulos;
     auto emitir = [&](rex::x360::RegistrosCopia c) {
-      if (es_8701 && (c.rb_copy_control & (1u << 9))) c.rb_copy_control |= rex::x360::kCopiaSoloEstencil;
+      if ((es_8701 || solo_estencil_efectivo) && (c.rb_copy_control & (1u << 9))) {
+        c.rb_copy_control |= rex::x360::kCopiaSoloEstencil;
+      }
       if (por_rectangulos) {
         copias_rectangulos.push_back(c);
       } else if (diferir) {
@@ -1886,7 +1915,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       rex::x360::RegistrosCopia c = base;
       c.rb_depth_info = (depth_info & ~uint32_t(0xFFF)) | (edram_base & 0xFFF);
       c.rb_copy_control = 4u | (1u << 9) | kNullCommand;
-      if (solo_estencil) c.rb_copy_control |= rex::x360::kCopiaSoloEstencil;
+      if (solo_estencil_efectivo) c.rb_copy_control |= rex::x360::kCopiaSoloEstencil;
       c.rb_depth_clear = depth_value;
       emitir(c);
       what += fmt::format(" z={:03X}->{:08X}", edram_base & 0xFFF, depth_value);
@@ -1897,7 +1926,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     // Direct3D clears color targets at 4x rate by aliasing the color EDRAM base as a 4x MSAA depth buffer
     // (mode 5, msaa 2, mask FFFF, colorctl 0, c0_base == z_base). Clear the color target too so stale contents
     // (e.g. VT feedback in c1=546 before the emissive/bloom pass on c0=546) do not survive into post-processing.
-    const bool aliased_color_clear = depth_only && msaa == 2 && !solo_estencil && mask == 0xFFFF &&
+    const bool aliased_color_clear = depth_only && msaa == 2 && !solo_estencil_efectivo && mask == 0xFFFF &&
                                      c0_base == z_base_init && r[g::XE_GPU_REG_RB_COLORCONTROL] == 0 && con_vertices;
     const bool c0_written = (!depth_only && !solo_estencil && (mask & 0xF)) || aliased_color_clear;
     uint32_t color = 0;
@@ -2216,8 +2245,12 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
   struct FrameState {
     uint64_t draws = 0;              // geometry draws in the frame being counted
+    uint64_t sent_draws = 0;         // real rendered draws reaching destinos_->Dibujar
     uint64_t predicated_skipped = 0;
   };
+  bool en_escena_3d_ = false;
+  uint32_t escena_enter_streak_ = 0;
+  uint32_t escena_exit_streak_ = 0;
 
   static constexpr uint32_t kTraceMaxLines = 400;
 
