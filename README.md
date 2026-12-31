@@ -6,8 +6,6 @@ Nintendo Switch homebrew port of **Wolfenstein: The New Order** for Xbox 360. Re
 
 [Ko-fi](https://ko-fi.com/ipungsx) · [Saweria](https://saweria.co/ipungsx)
 
-[Installation guide](INSTALL.md) · [Performance notes](wtno/PERFORMANCE.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [License](LICENSE)
-
 ## Features
 
 - **Native Switch renderer (`deko3d`):** Direct Xbox 360 Xenos command-ring translation with ahead-of-time shader library (`wtno_shaders.dslib`), on-console shader cache (`shadercache_dksh.bin`), background shader compilation, hardware occlusion queries (`EVENT_WRITE_ZPD`), and zero-copy frontbuffer presentation.
