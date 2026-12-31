@@ -1,90 +1,55 @@
-# wtno-nx (WIP)
+# wtno-nx
 
-Buy me a coffee, and support my next project,
-Thanks
+An experimental Nintendo Switch homebrew port of **Wolfenstein: The New Order** for Xbox 360. ReXGlue v0.10.0 recompiles the game's PowerPC code to C++ on your computer. The Switch build uses the rexglue-sdk-nx runtime and deko3d renderer.
 
-> https://ko-fi.com/ipungsx
-> https://saweria.co/ipungsx
+[Installation guide](INSTALL.md) · [Performance notes](wtno/PERFORMANCE.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
+## Current status
 
-Wolfenstein: The New Order (Xbox 360) on the Nintendo Switch as a homebrew NRO, following the structure of
-[condemned-nx](https://github.com/ipungsx/condemnedCOx360-Port-Switch) and [ds2-nx](https://github.com/VasilkovND/ds2-nx).
-It is not an emulator: the game's PowerPC code is statically recompiled to C++ with
-[ReXGlue](https://github.com/rexglue/rexglue-sdk) v0.10.0 and built for the Switch on
-[rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx) with a deko3d renderer.
+**[Version 0.5.9](wtno/CMakeLists.txt) · Work in progress**
 
-> [!NOTE]
-> You need your own copy of the game (the retail Xbox 360 discs, all four). This repository contains no game data and
-> no game code: the recompiled C++ is generated on your computer from your `default.xex`.
+- The game boots, reaches the main menu, switches to Disc 2 and enters Chapter 1 gameplay. A full campaign playthrough remains unverified.
+- Heavy combat and scenes with many moving objects can still drop below 30 FPS on earlier builds. Version 0.5.9 targets CPU work in game threads, vertex conversion and audio mixing. It keeps the existing graphics settings and clock policy.
+- **60 FPS at system clocks remains a target.** The ARM64 tests in the [performance notes](wtno/PERFORMANCE.md) measure individual routines. On-device frame rates for 0.5.9 are still unverified.
 
-**Status: Work in Progress (WIP) — 0.3.8, experimental.** The recompilation is clean (no unresolved branches).
-The game boots, plays its intro, reaches the main menu, starts a new game, swaps to Disc 2, and enters Chapter 1
-gameplay on the bomber over the Baltic Sea. All 402 game shaders compile cleanly through the deko3d pipeline
-(`wtno_shaders.dslib` + 2541 DKSH variants in `shadercache_dksh.bin`), with fixes for cross-thread `Fiber::Destroy`,
-4x MSAA fast clears, megatexture readback ring sizing, and RGB565 virtual-texture page-table precision.
-Installation guide: [INSTALL.md](INSTALL.md).
+## Build and play
 
+You need your own retail Xbox 360 copy **on all four discs**, a computer with the Switch build tools and a Switch capable of running homebrew. Follow [INSTALL.md](INSTALL.md) for prerequisites and commands.
 
-## The four discs
+1. Extract each disc into its own folder under `game/`. Keep `disc1` on the SD card for shared data. The game reads chapters from `disc2` through `disc4`.
+2. Generate the C++ sources from `game/disc1/default.xex` and build the NRO.
+3. Launch through the Homebrew Menu in title takeover mode by holding **R** while starting a game. Collect shaders on the console, then build the shader library and cache on your computer.
+4. Follow the [SD card layout](INSTALL.md#step-6-sd-card-layout) to place `wtno-nx.nro`, `wtno_shaders.dslib`, `shadercache_dksh.bin` and `game/` together under `sdmc:/switch/wtno-nx/`.
 
-| Disc | Role | Content |
-|---|---|---|
-| Disc 1 | Install disc | The shared data (`gameresources.resources`, `streamed.resources`, `_vmtr.pages`), copied by the game into game data packages |
-| Disc 2 | Play disc | Chapters 1 to 4 |
-| Disc 3 | Play disc | Chapters 5 to 11 |
-| Disc 4 | Play disc | Chapters 12 to 16 |
+If the NRO exits after a disc change, launch it again to continue on the requested disc.
 
-The four `default.xex` hold the same code (only their encryption and media ID differ), so one recompiled program
-serves all four. Each disc stays in its own folder (`game/disc1` ... `game/disc4`): the same names hold different data
-on each disc. A disc swap (`XamSwapDisc`) moves `game:\` and `d:\` to the requested folder, and the relaunch that
-follows (`XamLoaderLaunchTitle`) restarts the NRO with the game's launch data (`wtno/src/wtno_disco.cpp`,
-`wtno/sdk-patches/0025`).
+### Updating from 0.5.8
 
+With the toolchain and generated sources already in place, run these commands from the repository root on `main`.
 
-## What is specific to this game
-
-| | |
-|---|---|
-| `setjmp` / `longjmp` | `0x830DA930` / `0x830D87B0`, replaced by the runtime's |
-| XAPI fibers | id Tech 5 runs on fibers: `CreateFiber`, `SwitchToFiber`, `DeleteFiber`, `ConvertThreadToFiber`, `ConvertFiberToThread` go to the SDK's host fibers (`[entrypoint.rexcrt]` in the manifest) |
-| Gap functions | 615 leaf functions without `.pdata` (`wtno/recomp/wtno_leaf_functions.toml`) |
-| Disc swap and relaunch | `wtno/src/wtno_disco.cpp` and `wtno/sdk-patches/0025-disc-swap-and-relaunch-hooks.patch` |
-| Disc 1 install | Skipped: the two game data packages (`content_file_1.bin`, `content_file_2.bin`, version 4) are served read-only from the Disc 1 folder (`wtno/sdk-patches/0026`) |
-| Shader collection | `D3DDevice_CreateVertexShader` `0x82E7F2E8` and `D3DDevice_CreatePixelShader` `0x82E7F100` (`wtno/src/wtno_shader_dump.cpp`) |
-
-
-## Layout
-
-| Folder | Contents |
-|---|---|
-| `wtno/` | The game project: CMake, Switch glue (`src/`), codegen manifest (`recomp/`), scripts (`tools/`), SDK patches |
-| `shaders/` | Shader toolchain from ds2-nx: Xenos microcode -> HLSL -> SPIR-V -> shader library and DKSH cache |
-| `sdk/` | **Submodule** -> `rexglue-sdk-nx` (`switch` branch, pinned at `f961303`) |
-| `toolchain/` | devkitA64, libnx and deko3d from their GitHub sources, for machines that cannot reach devkitpro.org |
-| `tools/switch/cmake/` | `switch-devkitA64.cmake`, the CMake toolchain file |
-
-## Build
-
-See [INSTALL.md](INSTALL.md). In short:
-
+```sh
+git pull --ff-only
+RECONFIGURE=1 bash wtno/tools/build_linux.sh
 ```
-python3 wtno/tools/stage_sd.py "Wolfenstein - The New Order (Disc 1).iso" -o game   # each of the 4 discs
-wtno/tools/codegen.sh game/disc1/default.xex                                         # recompile it
-wtno/tools/build_linux.sh                                                            # -> wtno/out/sw/wtno.nro
-```
+
+Copy `wtno/out/sw/wtno.nro` to `sdmc:/switch/wtno-nx/wtno-nx.nro`. Press **ZL + ZR + Minus** in-game to check the version and commit. For performance reports, include the chapter, checkpoint, handheld or docked mode, graphics settings and relevant logs from `sdmc:/switch/wtno-nx/logs/`.
 
 ## Credits
 
-Everything here stands on condemned-nx, ds2-nx (VasilkovND) and the projects they credit: ReXGlue (Tom Clay and
-contributors, built on Xenia), rexglue-sdk-nx (nx-mod), NFSMW-NX (StevensND), XenosRecomp (hedge-dev), SwitchWakerHD's
-uam (centollOS), devkitPro and switchbrew, Atmosphère, FFmpeg. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **[ipungsx](https://github.com/ipungsx)** maintains wtno-nx. The Switch integration, build scripts and shader tools build on [condemned-nx](https://github.com/ipungsx/condemnedCOx360-Port-Switch) and [ds2-nx](https://github.com/VasilkovND/ds2-nx) by VasilkovND, with earlier work from [NFSMW-NX](https://github.com/StevensND/nfsmw-nx) by StevensND.
+- **Recompilation and runtime** use [ReXGlue](https://github.com/rexglue/rexglue-sdk) by Tom Clay and contributors, including work from [Xenia](https://xenia.jp), and the [Switch SDK fork](https://github.com/nx-mod/rexglue-sdk-nx) by nx-mod.
+- **Switch graphics and shaders** use [devkitPro](https://devkitpro.org/), [libnx](https://github.com/switchbrew/libnx), [deko3d](https://github.com/devkitPro/deko3d), [XenosRecomp](https://github.com/hedge-dev/XenosRecomp) by hedge-dev and the uam integration from [SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD).
+- **CPU optimizations** adapt techniques from [ChanseyIsTheBest's Renut NX tools](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base/tree/172efc30b51b4504cd4f0ffca8dba616945d6997/tools). The port uses [SIMDe](https://github.com/simd-everywhere/simde) and ARM NEON for vector operations.
+- **Media decoding and decompression** use [FFmpeg](https://ffmpeg.org/) and [libmspack](https://www.cabextract.org.uk/libmspack/).
 
-## Legal
+## Licensing and legal
 
-Unofficial fan port with no affiliation to Bethesda Softworks, MachineGames or ZeniMax Media. "Wolfenstein" is a
-trademark of its owner. You provide your own legally obtained copy of the game. No prebuilt files are distributed: the
-NRO contains code recompiled from the game, so it is made on your own computer from your copy. Running homebrew
-requires custom firmware, which violates Nintendo's terms and can get a console banned.
+The port's source is licensed under [GPL-3.0](LICENSE). The [Switch SDK and its changes](https://github.com/nx-mod/rexglue-sdk-nx/blob/f961303/LICENSE) use BSD-3-Clause. The [XenosRecomp shader translator and its changes](shaders/LICENSE.md) use MIT. Other components retain their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md) for attributions and the LGPL library build notes.
 
-Source code is under the GPL-3.0 license (see [LICENSE](LICENSE)), as ds2-nx. The SDK changes are under the SDK's
-BSD-3-Clause license, and the shader translator changes under MIT.
+The repository provides source, scripts and patches. Game code, assets and shaders remain the property of their respective rights holders. The source licenses do not grant rights to redistribute game content. Build locally from your own legally obtained discs. Please keep disc images, extracted files, generated game C++, game-derived NROs, shader dumps, libraries and caches out of public uploads and issue reports.
+
+This unofficial fan project is independent of MachineGames, Bethesda Softworks, ZeniMax Media, Microsoft and Nintendo. All trademarks belong to their respective owners.
+
+## Support
+
+[Ko-fi](https://ko-fi.com/ipungsx) · [Saweria](https://saweria.co/ipungsx)
