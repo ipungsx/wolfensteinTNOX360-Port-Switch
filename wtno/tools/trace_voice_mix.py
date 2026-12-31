@@ -35,7 +35,7 @@ int main(int argc,char** argv){
   auto set=[&](unsigned p,uint32_t v){StoreBeF32(b,p,std::bit_cast<float>(v));};
   unsigned inputs=argv[1][0]-'0';
   set(0,1024); set(4,4096); set(8,128); set(12,argv[2][0]=='1'?512:0);
-  set(20,inputs*128); set(24,inputs); set(28,6); set(32,1); set(36,0);
+  set(20,inputs*128); set(24,inputs); set(28,argv[3][0]-'0'); set(32,1); set(36,0);
   for(unsigned i=128;i<8192;i+=4)StoreBeF32(b,i,float(i)*.0001f);
   sub_82F60D98(ctx,b);
   unsigned sum=0;
@@ -55,11 +55,11 @@ int main(int argc,char** argv){
         if not symbol:
             raise RuntimeError("Expected a standalone mixer symbol")
         span = f"0x{symbol[1]}+0x{symbol[2]}"
-        for n in ("1", "2"):
+        for n, out in (("1","1"), ("1","2"), ("2","1"), ("2","2"), ("1","6"), ("2","6"), ("6","2"), ("6","6")):
             for ramp in ("0", "1"):
                 checksum = subprocess.check_output([*runner, "-d", "in_asm,exec,nochain", "-dfilter",
-                                                   span, "-D", log, binary, n, ramp], text=True)
-                print(f"inputs={n} ramp={ramp} checksum={checksum} instructions={count(log.read_text())}")
+                                                   span, "-D", log, binary, n, ramp, out], text=True)
+                print(f"inputs={n} outputs={out} ramp={ramp} checksum={checksum} instructions={count(log.read_text())}")
 
 
 if __name__ == "__main__":

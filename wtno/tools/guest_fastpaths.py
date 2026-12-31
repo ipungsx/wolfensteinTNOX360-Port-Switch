@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import sys
 
+from guest_workers import interlocked, optimize_loops, vector_formats
+
 # ReXGlue v0.10.0 helpers. Keep the original floating-point evaluation
 # order. Unexpected source shapes use the SDK path.
 HELPERS = {
@@ -91,32 +93,42 @@ def partial_store(m, side):
     return (m[1] + b"{ if (wtno::vmx::DirectVectorStore(ea)) wtno::vmx::StorePartial<" +
             side + b">(REX_RAW_ADDR(ea), ea, " + m[3] + b".u8); else " + m[2] + b" }")
 
-# Only wait while equal to a constant. No bne (which can observe changing
-# values), calls, additional labels, counters, MMIO or atomic operations.
+# Match a plain read/compare/back edge only. For a countdown to zero
+# require the same nonzero value for a longer streak before waiting.
 NEXT = NL + rb"(?://[^\r\n]*" + NL + rb")?"
 POLL = re.compile(
     rb"(?m)^[ \t]*(?P<label>loc_[0-9A-Fa-f]{8}):(?P<body>" + NEXT +
     rb"(?P<reg>" + GPR + rb")\.u64 = REX_LOAD_U32\((?P<addr>(?P<base>" +
     GPR + rb")\.u32 \+ -?[0-9]+)\);" + NEXT +
-    rb"(?P<cr>(?:ctx\.)?cr[0-7])\.compare<u?int32_t>\((?P=reg)\.[su]32, -?[0-9]+, (?:ctx\.)?xer\);" +
-    NEXT + rb")if \((?P=cr)\.eq\) goto (?P=label);[ \t]*(?=\r?$)"
+    rb"(?P<cr>(?:ctx\.)?cr[0-7])\.compare<u?int32_t>\((?P=reg)\.[su]32, (?P<imm>-?[0-9]+), (?:ctx\.)?xer\);" +
+    NEXT + rb")if \((?P<ne>!?)(?P=cr)\.eq\) goto (?P=label);[ \t]*(?=\r?$)"
 )
 
 
 def replace_poll(m):
     if m["reg"].split(b".")[-1] == m["base"].split(b".")[-1]:
         return m[0]  # linked traversal, not a fixed address
+    countdown = bool(m["ne"])
+    if countdown and m["imm"] != b"0":
+        return m[0]
+    value = m["reg"] + b".u32"
+    progress = [b"\t\tif (wtnoPrevious != " + value + b") {",
+                b"\t\t\twtnoPrevious = " + value + b";",
+                b"\t\t\twtnoSpins = 0;",
+                b"\t\t}"] if countdown else []
     eol = b"\r\n" if b"\r\n" in m["body"] else b"\n"
     # A block after the original label avoids crossing an initialization
     # from another goto. The loop always runs the original load and compare.
     return eol.join([
         m["label"] + b": {",
         b"\tunsigned wtnoSpins = 0;",
-        b"\tfor (;;) {" + m["body"] + b"if (!" + m["cr"] + b".eq) break;",
-        b"\t\tif (++wtnoSpins == 256) {",
+        *([b"\tuint32_t wtnoPrevious = 0;"] if countdown else []),
+        b"\tfor (;;) {" + m["body"] + b"if (" + (b"" if countdown else b"!") + m["cr"] + b".eq) break;",
+        *progress,
+        b"\t\tif (++wtnoSpins == %d) {" % (1024 if countdown else 256),
         b"\t\t\twtnoSpins = 0;",
         b"\t\t\tconst uint32_t wtnoAddr = " + m["addr"] + b";",
-        b"\t\t\tif (wtnoAddr < 0x7FC00000u || (wtnoAddr >= 0x80000000u && wtnoAddr < 0xA0000000u))",
+        b"\t\t\tif (wtnoAddr < 0x7F000000u || (wtnoAddr >= 0x80000000u && wtnoAddr < 0xA0000000u))",
         b"\t\t\t\twtno::vmx::WaitOnWord(REX_RAW_ADDR(wtnoAddr), " + m["reg"] + b".u32);",
         b"\t\t}",
         b"\t}",
@@ -141,7 +153,7 @@ ABI_REG = re.compile(rb"\bctx\.(r(?:[3-9]|10|12)|f(?:[0-9]|1[0-3])|v(?:[0-9]|1[0
 UNSAFE = re.compile(
     rb"\bctx\b(?!\.)|REX_(?!(?:LOAD_U(?:8|16|32|64)|STORE_U(?:8|16|32|64)|RAW_ADDR)\()"
     rb"|setjmp|longjmp|ppc_trap|SEH_|__sync_|__atomic_|asm\b|throw\b|catch\b|#"
-    rb"|wtno_(?:leaf|reg)|wtno::vmx::(?:DelayHint|WaitOnWord|StoreConditional)"
+    rb"|wtno_(?:leaf|reg|loop)|wtno::vmx::(?:DelayHint|WaitOnWord|StoreConditional|AddBE32|ExchangeBE32)"
 )
 EXIT = re.compile(rb"\breturn;")
 
@@ -194,6 +206,7 @@ def optimize_guest(data, counts):
                 m[3] + b".u8, " + m[4] + b".u8);")
 
     if b"__sync_bool_compare_and_swap" in data:
+        data = interlocked(data, counts)
         data, n = CAS.subn(rb"wtno::vmx::StoreConditional(reinterpret_cast<uint\1_t*>(REX_RAW_ADDR(ea)), \2, \3)", data)
         counts["store_conditional"] += n
     if b"simde_mm_perm_epi8_(" in data:
@@ -227,12 +240,12 @@ def optimize_guest(data, counts):
 
 
 def optimize(data, counts):
-    data = optimize_guest(data, counts)
+    data = optimize_guest(vector_formats(data, counts), counts)
 
     def poll(m):
         replacement = replace_poll(m)
         if replacement != m[0]:
-            counts["poll_word"] += 1
+            counts["poll_zero" if m["ne"] else "poll_word"] += 1
         return replacement
 
     def helper(m):
@@ -255,6 +268,7 @@ def optimize(data, counts):
                 if b".eq) goto loc_" in parts[i] and b"REX_LOAD_U32" in parts[i]:
                     parts[i] = POLL.sub(poll, parts[i])
                 parts[i] = localize_leaf(parts[i], counts)
+                parts[i] = optimize_loops(parts[i], counts)
         data = b"".join(parts)
     return data
 

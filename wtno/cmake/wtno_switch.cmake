@@ -41,7 +41,8 @@ if(REXGLUE_PLATFORM_SWITCH AND WTNO_FAST_GUEST)
     # too, so changes from a later codegen cannot leave a stale optimized copy.
     file(GLOB_RECURSE _wtno_cpp CONFIGURE_DEPENDS "${WTNO_GEN_DIR}/*.cpp")
     set(_wtno_fast_script "${CMAKE_CURRENT_LIST_DIR}/../tools/guest_fastpaths.py")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_wtno_cpp} "${_wtno_fast_script}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_wtno_cpp} "${_wtno_fast_script}"
+        "${CMAKE_CURRENT_LIST_DIR}/../tools/guest_workers.py")
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" "${_wtno_fast_script}"
                 "${WTNO_GEN_DIR}" "${WTNO_TREE}" "${CMAKE_BINARY_DIR}/guest_fast"

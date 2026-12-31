@@ -25,6 +25,27 @@ inline bool StoreConditional(T* addr, U expected, W value) {
   return __atomic_compare_exchange_n(addr, &compare, static_cast<T>(value), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
+// A complete guest lwarx/add/stwcx./bne retry loop. Keep the successful
+// load in native byte order for the guest reservation. The arithmetic
+// runs on the reversed word. LDAXR/STLXR provide the same ordering as
+// AArch64 GCC's sequentially consistent compare-exchange loop.
+inline uint32_t AddBE32(uint32_t* ptr, uint32_t delta) {
+  uint32_t raw, value, failed;
+  asm volatile("1: ldaxr %w0, [%3]\n\t"
+               "rev %w1, %w0\n\t"
+               "add %w1, %w1, %w4\n\t"
+               "rev %w1, %w1\n\t"
+               "stlxr %w2, %w1, [%3]\n\t"
+               "cbnz %w2, 1b"
+               : "=&r"(raw), "=&r"(value), "=&r"(failed)
+               : "r"(ptr), "r"(delta) : "memory");
+  return raw;
+}
+
+inline uint32_t ExchangeBE32(uint32_t* ptr, uint32_t value) {
+  return __atomic_exchange_n(ptr, __builtin_bswap32(value), __ATOMIC_SEQ_CST);
+}
+
 using V = simde__m128i;
 
 inline uint8x16_t Bytes(V v) { return std::bit_cast<uint8x16_t>(v); }
@@ -151,6 +172,80 @@ inline void UnpackColor(uint8_t* dst, const uint8_t* src) {
   const auto bytes = vqtbl1q_u8(vld1q_u8(src), map);
   const auto bits = vorrq_u32(vreinterpretq_u32_u8(bytes), vdupq_n_u32(0x3F800000));
   vst1q_u8(dst, vreinterpretq_u8_u32(bits));
+}
+
+// D3D color channels are the low bytes of float bit patterns in the
+// interval [0x40400000, 0x404000ff]. Ordered compares send NaNs to 3.
+inline uint32_t PackColor(uint32_t* scratch, const float* src) {
+  const auto x = vld1q_f32(src);
+  const auto lo = vdupq_n_f32(3.0f);
+  const auto hi = vreinterpretq_f32_u32(vdupq_n_u32(0x404000FF));
+  const auto clamped = vbslq_f32(vcgeq_f32(x, lo), vbslq_f32(vcgtq_f32(x, hi), hi, x), lo);
+  vst1q_u32(scratch, vreinterpretq_u32_f32(clamped));
+  constexpr uint8x8_t map = {4, 8, 12, 0, 255, 255, 255, 255};
+  return vget_lane_u32(vreinterpret_u32_u8(vqtbl1_u8(vreinterpretq_u8_f32(clamped), map)), 0);
+}
+
+// Guest XYZW lives in host lanes 3..0. Keep unordered inputs unchanged
+// as in ReXGlue's ordered ternaries. The four bit fields do not overlap.
+inline uint32_t Pack2101010(const float* src, uint32_t& tmp, float min10,
+                            float max10, float min2, float max2) {
+  const auto x = vld1q_f32(src);
+  const auto lo = vsetq_lane_f32(min2, vdupq_n_f32(min10), 0);
+  const auto hi = vsetq_lane_f32(max2, vdupq_n_f32(max10), 0);
+  const auto clamped = vbslq_f32(vcltq_f32(x, lo), lo, vbslq_f32(vcgtq_f32(x, hi), hi, x));
+  const auto bits = vreinterpretq_u32_f32(clamped);
+  tmp = vgetq_lane_u32(bits, 0);
+  constexpr uint32x4_t mask = {3, 1023, 1023, 1023};
+  constexpr int32x4_t shift = {30, 20, 10, 0};
+  return vaddvq_u32(vshlq_u32(vandq_u32(bits, mask), shift));
+}
+
+// Match ReXGlue's bit operations exactly, including its treatment of
+// exponent 31, signed zeros, overflow and truncated subnormal results.
+// Preserve the final scratch values in case later generated code uses them.
+template <unsigned N>
+inline void UnpackHalf(uint32_t* dst, const uint16_t* src, uint32_t& tmp, uint32_t& lane) {
+  static_assert(N == 2 || N == 4);
+  const auto h = vmovl_u16(vld1_u16(src));
+  const auto mag = vandq_u32(h, vdupq_n_u32(0x7fff));
+  const auto sign = vshlq_n_u32(vandq_u32(h, vdupq_n_u32(0x8000)), 16);
+  const auto nonzero = vcgeq_u32(mag, vdupq_n_u32(0x400));
+  const auto bits = vshlq_n_u32(vaddq_u32(mag, vdupq_n_u32(0x1c000)), 13);
+  const auto result = vorrq_u32(sign, vandq_u32(bits, nonzero));
+  tmp = vgetq_lane_u32(h, 0);
+  lane = vgetq_lane_u32(result, 0);
+  if constexpr (N == 4) {
+    vst1q_u32(dst, result);
+  } else {
+    constexpr uint32x2_t pad = {0x3F800000, 0};
+    vst1q_u32(dst, vcombine_u32(pad, vget_low_u32(result)));
+  }
+}
+
+template <unsigned N>
+inline void PackHalf(uint16_t* dst, const uint32_t* src, uint32_t& tmp, uint8_t& lane) {
+  static_assert(N == 2 || N == 4);
+  const auto x = vld1q_u32(src);
+  const auto mag = vandq_u32(x, vdupq_n_u32(0x7fffffff));
+  const auto overflow = vcgtq_u32(mag, vdupq_n_u32(0x477fe000));  // > 65504 or NaN
+  const auto exp = vshrq_n_u32(mag, 23);
+  const auto frac = vandq_u32(vshrq_n_u32(mag, 13), vdupq_n_u32(1023));
+  const auto normal = vsubq_u32(vshrq_n_u32(mag, 13), vdupq_n_u32(112u << 10));
+  const auto shifts = vreinterpretq_s32_u32(vsubq_u32(exp, vdupq_n_u32(113)));
+  const auto small = vshlq_u32(vorrq_u32(frac, vdupq_n_u32(1024)), shifts);
+  const auto bits = vbslq_u32(vcgtq_u32(exp, vdupq_n_u32(112)), normal, small);
+  const auto sign = vshrq_n_u32(vandq_u32(x, vdupq_n_u32(0x80000000)), 16);
+  const auto result = vmovn_u32(vorrq_u32(sign, vbslq_u32(overflow, vdupq_n_u32(0x7fff), bits)));
+  const uint32_t last = vgetq_lane_u32(mag, 4 - N);
+  lane = last > 0x477fe000 ? 255 : last >> 23;
+  tmp = (last & 0xffff0000) | (lane == 255 ? 0 : ((last >> 13) & 1023));
+  if constexpr (N == 4) {
+    vst1_u16(dst, result);
+  } else {
+    const auto pair = vget_lane_u32(vreinterpret_u32_u16(result), 1);
+    __builtin_memcpy(dst, &pair, sizeof(pair));
+  }
 }
 
 // stvehx/stvewx use a reversed guest lane number, with host byte order

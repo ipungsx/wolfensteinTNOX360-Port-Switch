@@ -1,12 +1,111 @@
 # Render-path performance testing
 
-Version 0.5.8 on this branch targets CPU work in draw submission, geometry,
-virtual texture updates and mixing voices during combat. The graphics menu (ZL + ZR + Minus)
+Version 0.5.9 targets CPU work in game threads, vertex conversions and
+voice mixing during combat. The graphics menu (ZL + ZR + Minus)
 shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
 after switching commits to refresh the Git ID in a cached build.
 Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
 There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
 decal collision, mip selection or the frequency of texture checks.
+
+## Combat CPU changes in 0.5.9
+
+Compare with 0.5.8 at 0877e72f21. Build with the existing generated guest,
+devkitPro and SDK patch series through 0060. From the repository root run
+`RECONFIGURE=1 bash wtno/tools/build_linux.sh`. The Switch build enables
+WTNO_FAST_GUEST by default. Only the build mirror changes. The original
+generated sources and the game data stay in place.
+
+The four busiest XThread workers together accounted for about half the
+process CPU time in a prior 60-second sample. The sample lacked function
+addresses and predates this version. It cannot establish which loops run
+in a given fight. Check the configure counts for the transformations below.
+A zero or absent count means that path was not applied. A match only proves
+the code exists in the binary's inputs.
+
+- The interlocked_add and interlocked_exchange passes recognize complete
+  32-bit retry loops with a stable pointer and operand. They preserve the
+  successful reservation, full register result and CR0. Other sequences
+  keep the existing store-conditional implementation.
+- worker_loops keeps repeated wide register uses local within single-exit
+  loops, including those inside functions that call out elsewhere. A leading
+  floating-point flush mode check can move outside the loop if its mode
+  stays constant. Narrow-only register accesses stay with the compiler.
+- poll_zero can request a 10 microsecond wait after 1,024 identical nonzero
+  reads in a plain wait-for-zero loop. Changes restart the counter. The
+  kernel checks the word before sleeping and the guest rechecks on return.
+  Unaligned addresses, MMIO, interrupt guards and the ring hook are excluded.
+  Ordinary guest writes do not signal the kernel. Scheduling can add latency.
+- pack_color, pack_2101010, pack_half and unpack_half use NEON with the
+  pinned emitter's lane order, truncation and special cases. The half packer
+  skips aliased registers. Guest scratch results and untouched lanes survive.
+- The XAudio2 matrix mixer batches four mono or stereo frames when stores
+  cannot overwrite later inputs. Overlapping buffers and tails keep the
+  sequential calculation where needed. Fixed loop bounds specialize 5.1
+  input to stereo or 5.1 output. Voice count, filters and gain ramps stay
+  unchanged.
+
+The guest passes adapt ideas from the
+[Renut NX tools](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base/tree/172efc30b51b4504cd4f0ffca8dba616945d6997/tools)
+to ReXGlue v0.10.0. There are no changes to the clock, renderer, simulation
+rate or frame cap. On Switch, use SYSTEM clocks, no external overrides and
+FPS LOCK 60. Verify the version in the menu. Repeat the same moving crowd
+and sustained firefight after warming the cache. Compare p95, p99, maximum
+swap intervals and over25ms, and check for missed sounds or visual defects.
+A stable 60 FPS requires 16.67 ms per frame. No on-device result is available.
+
+### Isolated ARM64 checks
+
+Dynamic instructions in each tested routine using Linux GCC 14.2 at -O3
+and QEMU Cortex-A57. Vertex inputs use bit patterns 0x40400003 through
+0x40400006. Mixer rows accumulate 128 audio frames into an existing buffer.
+Checksums matched for each pair. The counts exclude the rest of the game.
+They do not measure elapsed time, CPU share or FPS on hardware.
+
+| Operation | 0.5.8 | 0.5.9 |
+| --- | ---: | ---: |
+| Pack color | 56 | 14 |
+| Pack 2:10:10:10 | 56 | 19 |
+| Pack two half values | 51 | 41 |
+| Unpack two half values | 25 | 21 |
+| Pack four half values | 99 | 41 |
+| Unpack four half values | 44 | 19 |
+| Mono to mono | 4413 | 600 |
+| Stereo to stereo | 8911 | 912 |
+| Stereo to stereo with ramp | 10220 | 1335 |
+| Mono to 5.1 | 3045 | 3045 |
+| Stereo to 5.1 | 3857 | 3856 |
+| 5.1 to stereo | 17151 | 7448 |
+| 5.1 to 5.1 | 39315 | 17437 |
+
+The tests cover 49,152 register and memory comparisons, 65,536 contended
+increments across four threads, 7,525 polling cases, 3,407,872 vertex
+comparisons and 13,312 audio matrices. For the ARM64 checks install the
+cross compiler, binutils, SIMDe headers and QEMU user-mode tools. Use your
+toolchain's include path for SIMDe if it is outside the sysroot.
+
+~~~sh
+python3 -B wtno/tools/test_guest_fastpaths.py
+python3 -B wtno/tools/test_guest_workers.py
+python3 -B wtno/tools/test_voice_mix.py
+python3 -B wtno/tools/test_ring_progress.py
+(
+  set -e
+  export CXX=aarch64-linux-gnu-g++ NM=aarch64-linux-gnu-nm
+  export TEST_CXXFLAGS="-static -mtune=cortex-a57 -march=armv8-a+crc+crypto -mno-outline-atomics"
+  export TEST_RUNNER="qemu-aarch64 -cpu cortex-a57"
+  python3 -B wtno/tools/test_guest_workers.py
+  python3 -B wtno/tools/test_vertex_formats.py
+  python3 -B wtno/tools/test_voice_mix.py
+  TEST_CXXFLAGS="$TEST_CXXFLAGS -ffp-contract=off" python3 -B wtno/tools/test_voice_mix.py
+  python3 -B wtno/tools/trace_vertex_formats.py
+  old=$(mktemp)
+  trap 'rm -f "$old"' EXIT
+  git show 0877e72f21:wtno/src/wtno_cpu.cpp > "$old"
+  python3 -B wtno/tools/trace_voice_mix.py "$old"
+  python3 -B wtno/tools/trace_voice_mix.py
+)
+~~~
 
 ## Geometry and shader updates in 0.5.8
 

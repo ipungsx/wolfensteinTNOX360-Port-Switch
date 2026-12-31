@@ -63,7 +63,7 @@ extern "C" void wtno_regcheck_fail(const char*, const char*, int, const char*, c
 #if defined(__SWITCH__)
 namespace wtno::vmx {
 
-// Only for sustained, side-effect-free lwz/cmpwi/beq loops. The kernel
+// Only for sustained, side-effect-free lwz/cmpwi/branch loops. The kernel
 // checks the word again before blocking. Guest stores do not signal the
 // kernel, so always request a short timeout and re-read on every return.
 void WaitOnWord(const void* ptr, uint32_t observed) {
@@ -327,7 +327,11 @@ extern "C" REX_FUNC(sub_82F60D98) {
     }
   }
 
+  uint32_t first_frame = 0;
 #if defined(__aarch64__)
+  const uint64_t src_end = uint64_t(src) + uint64_t(total_in) * 4;
+  const uint64_t dst_end = uint64_t(dst) + uint64_t(frames) * out_ch * 4;
+  const bool linear = src_end <= (1ull << 32) && dst_end <= (1ull << 32);
   // Mix a whole 5.1 frame as four plus two lanes. Keep the frame loop
   // sequential for in-place buffers. Deinterleave stereo coefficients once
   // per voice, including ramps, instead of loading each row per sample.
@@ -377,8 +381,7 @@ extern "C" REX_FUNC(sub_82F60D98) {
       vst1_u8(base + dst + 16, vrev32_u8(vreinterpret_u8_f32(b)));
     }
   };
-  if (out_ch == 6 && in_ch <= 2 && uint64_t(dst) + uint64_t(frames) * 24 <= (1ull << 32) &&
-      uint64_t(src) + uint64_t(total_in) * 4 <= (1ull << 32)) {
+  if (out_ch == 6 && in_ch <= 2 && linear) {
     auto select = [&]<bool Stereo, bool Ramp>() {
       if (accum) surround.template operator()<Stereo, Ramp, true>();
       else surround.template operator()<Stereo, Ramp, false>();
@@ -392,14 +395,78 @@ extern "C" REX_FUNC(sub_82F60D98) {
     }
     return;
   }
+  // Four frames at a time only when a write cannot feed a later input.
+  // The regular loop handles the final 0..3 frames, with absolute ramp indices.
+  if (linear && in_ch <= 2 && out_ch <= 2 && frames >= 4 && !((src | dst) & 3) &&
+      (dst_end <= src || src_end <= dst || (src == dst && in_ch >= out_ch))) {
+    auto four = [&]<unsigned Inputs, unsigned Outputs, bool Ramp>() {
+      float32x4_t g[Inputs * Outputs], dg[Inputs * Outputs];
+      for (unsigned k = 0; k < Inputs * Outputs; ++k) {
+        g[k] = vdupq_n_f32(mat[k]);
+        if constexpr (Ramp) dg[k] = vdupq_n_f32(dmat[k]);
+      }
+      auto swap = [](uint32x4_t x) {
+        return vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(x)));
+      };
+      auto encode = [](float32x4_t x) {
+        return vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_f32(x)));
+      };
+      auto load = [&](uint32_t addr, float32x4_t& l, float32x4_t& r, bool stereo) {
+        if (stereo) {
+          auto v = vld2q_u32(reinterpret_cast<const uint32_t*>(base + addr));
+          l = swap(v.val[0]);
+          r = swap(v.val[1]);
+        } else {
+          l = vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + addr)));
+        }
+      };
+      for (; first_frame + 4 <= frames; first_frame += 4, src += Inputs * 16, dst += Outputs * 16) {
+        float32x4_t l{}, r{}, dl{}, dr{};
+        load(src, l, r, Inputs == 2);
+        if (accum) load(dst, dl, dr, Outputs == 2);
+        auto gain = [&](unsigned k) {
+          if constexpr (Ramp) {
+            constexpr uint32x4_t lanes = {0, 1, 2, 3};
+            auto index = vcvtq_f32_u32(vaddq_u32(vdupq_n_u32(first_frame), lanes));
+            return vfmaq_f32(g[k], dg[k], index);
+          } else {
+            return g[k];
+          }
+        };
+        auto channel = [&](unsigned row, float32x4_t previous) {
+          auto sum = vmulq_f32(gain(row), l);
+          if constexpr (Inputs == 2) sum = vfmaq_f32(sum, r, gain(row + 1));
+          if (!accum) return sum;
+          asm("" : "+w"(sum));  // Match the scalar product's rounding before accumulation.
+          return vaddq_f32(sum, previous);
+        };
+        const auto left = encode(channel(0, dl));
+        if constexpr (Outputs == 2) {
+          const uint32x4x2_t out = {{left, encode(channel(Inputs, dr))}};
+          vst2q_u32(reinterpret_cast<uint32_t*>(base + dst), out);
+        } else {
+          vst1q_u8(base + dst, vreinterpretq_u8_u32(left));
+        }
+      }
+    };
+    auto select = [&]<unsigned I, unsigned O>() {
+      if (dmat_addr) four.template operator()<I, O, true>();
+      else four.template operator()<I, O, false>();
+    };
+    if (in_ch == 1 && out_ch == 1) select.operator()<1, 1>();
+    else if (in_ch == 1) select.operator()<1, 2>();
+    else if (out_ch == 1) select.operator()<2, 1>();
+    else select.operator()<2, 2>();
+    if (first_frame == frames) return;
+  }
 #endif
 
-  // Give the compiler fixed loop bounds for mono/stereo voices mixed to
-  // 5.1. Preserve the original sample order, FMA order and in-place reads.
+  // Give the compiler fixed loop bounds for common 5.1 routes.
+  // Preserve the original sample order, FMA order and in-place reads.
   auto mix = [&]<uint32_t Inputs, uint32_t Outputs, bool Ramp>() {
     const uint32_t inputs = Inputs ? Inputs : in_ch;
     const uint32_t outputs = Outputs ? Outputs : out_ch;
-    for (uint32_t fr = 0; fr < frames; ++fr, src += inputs * 4, dst += outputs * 4) {
+    for (uint32_t fr = first_frame; fr < frames; ++fr, src += inputs * 4, dst += outputs * 4) {
       float in_s[8];
       for (uint32_t i = 0; i < inputs; ++i) {
         in_s[i] = LoadBeF32(base, src + i * 4);
@@ -435,6 +502,8 @@ extern "C" REX_FUNC(sub_82F60D98) {
   };
   if (out_ch == 6 && in_ch == 1) dispatch.operator()<1, 6>();
   else if (out_ch == 6 && in_ch == 2) dispatch.operator()<2, 6>();
+  else if (out_ch == 2 && in_ch == 6) dispatch.operator()<6, 2>();
+  else if (out_ch == 6 && in_ch == 6) dispatch.operator()<6, 6>();
   else dispatch.operator()<0, 0>();
 }
 

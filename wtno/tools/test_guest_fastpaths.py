@@ -121,24 +121,35 @@ for eol in (b"\n", b"\r\n"):
     assert optimize(fast, Counter()) == fast
 
 # Exercise the generated control flow and actual wait guard with a kernel stub.
+countdown = poll.replace(b"sub_82001010", b"sub_82001020").replace(
+    b"r11.s32, 1,", b"r11.s32, 0,").replace(b"if (cr6.eq)", b"if (!cr6.eq)")
+counts = Counter()
+zero_fast = optimize(countdown, counts)
+assert counts["poll_zero"] == 1 and optimize(zero_fast, Counter()) == zero_fast
+for old, new in [(b"ctx.r3", b"ctx.r11"), (b"REX_LOAD", b"REX_MM_LOAD"),
+                 (b"// cmpwi", b"do_work(); // cmpwi"), (b"sub_82001020", b"sub_82E8FC50")]:
+    bad = countdown.replace(old, new)
+    assert optimize(bad, Counter()) == bad
 cpu = (Path(__file__).resolve().parents[1] / "src/wtno_cpu.cpp").read_text()
 wait = cpu[cpu.index("void WaitOnWord("):cpu.index("// Called every 256")]
 source = r"""
 #include <cassert>
 #include <bit>
+#include <initializer_list>
 #include <cstdint>
 union R { uint64_t u64; uint32_t u32; int32_t s32; };
 struct { R r3; int xer; } ctx;
 struct CR { bool eq; template<class T> void compare(T a,T b,int) {eq=a==b;} } cr6;
 R r11;
 unsigned reads, waits, limit;
-bool locked, masked;
+bool locked, masked, countdown;
+unsigned step;
 bool ppc_msr_cerrojo_global_(){return locked;}
 bool ppc_msr_profundidad_(){return masked;}
 alignas(4) char memory[8];
 constexpr int ArbitrationType_WaitIfEqual = 2;
 void svcWaitForAddress(void* p,int type,int64_t value,int64_t timeout) {
-    assert(p==memory && type==2 && value==0x01000000 && timeout==10000);
+    assert(p==memory && type==2 && value==__builtin_bswap32(r11.u32) && timeout==10000);
     ++waits;
 }
 namespace wtno::vmx {
@@ -148,18 +159,33 @@ namespace wtno::vmx {
 #define REX_RAW_ADDR(addr) (memory + ((addr)&3))
 uint32_t REX_LOAD_U32(uint32_t addr) {
     assert(addr==ctx.r3.u32+8 && reads<=limit);
-    return ++reads<=limit ? 1 : 42;
+    ++reads;
+    if(countdown) return reads<=limit ? 1+(reads-1)/step : 0;
+    return reads<=limit ? 1 : 42;
 }
-""" + fast.decode() + r"""
+""" + fast.decode() + zero_fast.decode() + r"""
 int main() {
-    for(unsigned mode=0;mode<6;++mode) {
+    for(unsigned mode=0;mode<7;++mode) {
         locked=mode==1; masked=mode==2;
-        ctx.r3.u32=mode==3 ? 1 : mode==4 ? 0x7FC00000u : mode==5 ? 0xA0000000u : 0x82000000u;
+        ctx.r3.u32=mode==3 ? 1 : mode==4 ? 0x7FC00000u : mode==5 ? 0xA0000000u :
+                   mode==6 ? 0x7EFFFFF8u : 0x82000000u;
+        countdown=false;
         for(limit=0;limit<1026;++limit) {
             reads=waits=0;
             sub_82001010();
             assert(waits==(mode==0 ? limit/256 : 0));
             assert(reads==limit+1 && r11.u64==42 && !cr6.eq);
+        }
+        countdown=true;
+        for(unsigned s : {1u, 512u, 1023u, 1024u, 1025u, 2048u, 8192u}) {
+            step=s;
+            for(unsigned n : {0u, 1u, 1023u, 1024u, 1025u, 2048u, 4097u}) {
+                limit=n; reads=waits=0;
+                sub_82001020();
+                unsigned pauses=(limit/step)*(step/1024)+(limit%step)/1024;
+                assert(waits==(mode==0 ? pauses : 0));
+                assert(reads==limit+1 && r11.u64==0 && cr6.eq);
+            }
         }
     }
 }
@@ -169,7 +195,7 @@ with TemporaryDirectory() as folder:
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O2", "-x", "c++",
                     "-", "-o", str(binary)], input=source, text=True, check=True)
     subprocess.run([str(binary)], check=True)
-print("PASS: generated operations, 6156 poll cases, guarded waits and register results")
+print("PASS: generated operations, 7525 poll cases, guarded waits and register results")
 
 # Keep lvrx's zero guard outside the shuffle to avoid an extra memory access.
 aligned = b"simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(temp.u32 & ~0xF))"

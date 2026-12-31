@@ -36,7 +36,7 @@ int main(){
   Ctx ctx;
   unsigned tests=0;
   for(unsigned inputs=1;inputs<=8;inputs++) for(unsigned outputs=1;outputs<=8;outputs++)
-  for(unsigned flags=0;flags<16;flags++) for(unsigned frames:{0,1,3,4,7,64,128,255}){
+  for(unsigned flags=0;flags<16;flags++) for(unsigned frames:{0,1,2,3,4,5,6,7,8,9,64,128,255}){
     std::vector<uint8_t> actual(32768);
     auto* base=actual.data();
     for(unsigned i=0;i<actual.size();i+=4)
@@ -44,7 +44,9 @@ int main(){
     const uint32_t dst=std::array<uint32_t,4>{16384,2048,2052,2044}[flags>>2];
     auto set=[&](unsigned p,uint32_t v){ StoreBeF32(base,p,std::bit_cast<float>(v)); };
     set(0,2048); set(4,dst); set(8,128); set(12,(flags&1)?512:0);
-    set(20,inputs*frames); set(24,inputs); set(28,outputs); set(32,flags&2); set(36,0);
+    const bool force_mono=inputs==1 && outputs==1 && (frames==5 || frames==9);
+    set(20,inputs*frames); set(24,force_mono?6:inputs); set(28,force_mono?6:outputs);
+    set(32,flags&2); set(36,force_mono);
     auto expected=actual;
     auto* ref=expected.data();
     for(unsigned f=0;f<frames;++f){
