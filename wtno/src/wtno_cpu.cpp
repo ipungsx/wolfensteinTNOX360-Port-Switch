@@ -818,6 +818,10 @@ extern "C" REX_FUNC(sub_82F62280) {
   uint32_t dst = REX_LOAD_U32(p + 4);
   const uint32_t mat_addr = REX_LOAD_U32(p + 8);
   const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
+  if (!src || !dst || !mat_addr || frames > 65536u) {
+    __imp__sub_82F62280(ctx, base);
+    return;
+  }
   const bool accum = REX_LOAD_U32(p + 32) != 0;
   float g0 = LoadBeF32(base, mat_addr);
   float g1 = LoadBeF32(base, mat_addr + 4);
@@ -828,7 +832,7 @@ extern "C" REX_FUNC(sub_82F62280) {
 #if defined(__aarch64__)
   const uint64_t src_end = uint64_t(src) + uint64_t(frames) * 4;
   const uint64_t dst_end = uint64_t(dst) + uint64_t(frames) * 8;
-  if (src_end <= (1ull << 32) && dst_end <= (1ull << 32) && frames >= 4 && !((src | dst) & 3) &&
+  if (src_end <= (1ull << 32) && dst_end <= (1ull << 32) && frames >= 4 &&
       (dst_end <= src || src_end <= dst)) {
     const float gL_init[4] = {g0, g0 + dg0, g0 + 2.0f * dg0, g0 + 3.0f * dg0};
     const float gR_init[4] = {g1, g1 + dg1, g1 + 2.0f * dg1, g1 + 3.0f * dg1};
@@ -836,23 +840,20 @@ extern "C" REX_FUNC(sub_82F62280) {
     float32x4_t vgR = vld1q_f32(gR_init);
     const float32x4_t vdgL = vdupq_n_f32(4.0f * dg0);
     const float32x4_t vdgR = vdupq_n_f32(4.0f * dg1);
-    auto swap = [](uint32x4_t x) {
-      return vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(x)));
-    };
-    auto encode = [](float32x4_t x) {
-      return vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_f32(x)));
-    };
     for (; fr + 4 <= frames; fr += 4, src += 16, dst += 32) {
       const float32x4_t x = vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + src)));
       float32x4_t outL = vmulq_f32(x, vgL);
       float32x4_t outR = vmulq_f32(x, vgR);
+      float32x4_t lo = vzip1q_f32(outL, outR);
+      float32x4_t hi = vzip2q_f32(outL, outR);
       if (accum) {
-        const auto d = vld2q_u32(reinterpret_cast<const uint32_t*>(base + dst));
-        outL = vaddq_f32(outL, swap(d.val[0]));
-        outR = vaddq_f32(outR, swap(d.val[1]));
+        const float32x4_t d0 = vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + dst)));
+        const float32x4_t d1 = vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + dst + 16)));
+        lo = vaddq_f32(lo, d0);
+        hi = vaddq_f32(hi, d1);
       }
-      const uint32x4x2_t out = {{encode(outL), encode(outR)}};
-      vst2q_u32(reinterpret_cast<uint32_t*>(base + dst), out);
+      vst1q_u8(base + dst, vrev32q_u8(vreinterpretq_u8_f32(lo)));
+      vst1q_u8(base + dst + 16, vrev32q_u8(vreinterpretq_u8_f32(hi)));
       vgL = vaddq_f32(vgL, vdgL);
       vgR = vaddq_f32(vgR, vdgR);
     }
@@ -885,6 +886,10 @@ extern "C" REX_FUNC(sub_82F62468) {
   uint32_t dst = REX_LOAD_U32(p + 4);
   const uint32_t mat_addr = REX_LOAD_U32(p + 8);
   const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
+  if (!src || !dst || !mat_addr || frames > 65536u) {
+    __imp__sub_82F62468(ctx, base);
+    return;
+  }
   const bool accum = REX_LOAD_U32(p + 32) != 0;
 
   float g[6], dg[6];
@@ -940,11 +945,15 @@ extern "C" REX_FUNC(sub_82F62878) {
   const uint32_t p = ctx.r3.u32;
   const uint32_t total_in = REX_LOAD_U32(p + 20);
   if (total_in == 0) return;
-  const uint32_t frames = ((total_in - 1) >> 1) + 1;
   uint32_t src = REX_LOAD_U32(p + 0);
   uint32_t dst = REX_LOAD_U32(p + 4);
   const uint32_t mat_addr = REX_LOAD_U32(p + 8);
   const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
+  if ((total_in & 1u) || total_in > 131072u || !src || !dst || !mat_addr) {
+    __imp__sub_82F62878(ctx, base);
+    return;
+  }
+  const uint32_t frames = total_in >> 1;
   const bool accum = REX_LOAD_U32(p + 32) != 0;
 
   float gL[6], gR[6], dgL[6], dgR[6];
@@ -1021,6 +1030,10 @@ extern "C" REX_FUNC(sub_82F64B30) {
   uint32_t dst = REX_LOAD_U32(p + 4);
   const uint32_t mat_addr = REX_LOAD_U32(p + 8);
   const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
+  if (!src || !dst || !mat_addr || frames > 65536u) {
+    __imp__sub_82F64B30(ctx, base);
+    return;
+  }
   const bool accum = REX_LOAD_U32(p + 32) != 0;
 
   float g[6], dg[6];
@@ -1086,14 +1099,15 @@ extern "C" REX_FUNC(sub_82F64F78) {
   if (total == 0) return;
   const uint32_t in_ch = REX_LOAD_U32(p + 24);
   const bool same_gain = REX_LOAD_U32(p + 36) != 0;
-  if (!same_gain && in_ch != 1 && in_ch != 2 && in_ch != 4) {
-    __imp__sub_82F64F78(ctx, base);
-    return;
-  }
   uint32_t src = REX_LOAD_U32(p + 0);
   uint32_t dst = REX_LOAD_U32(p + 4);
   const uint32_t mat_addr = REX_LOAD_U32(p + 8);
   const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
+  if ((!same_gain && in_ch != 1 && in_ch != 2 && in_ch != 4) ||
+      total > 262144u || !src || !dst || !mat_addr) {
+    __imp__sub_82F64F78(ctx, base);
+    return;
+  }
   const bool accum = REX_LOAD_U32(p + 32) != 0;
 
   float g[4], dg[4];
@@ -1183,8 +1197,16 @@ extern "C" REX_FUNC(sub_82F74490) {
   uint32_t dst = REX_LOAD_U32(p + 4);
   const uint32_t mat_addr = REX_LOAD_U32(p + 8);
   const uint32_t dmat_addr = REX_LOAD_U32(p + 12);
-  const bool accum = REX_LOAD_U32(p + 32) != 0;
+  if (!src || !dst || !mat_addr || !flt || frames > 65536u) {
+    __imp__sub_82F74490(ctx, base);
+    return;
+  }
   const uint32_t lp_addr = REX_LOAD_U32(flt + 8);
+  if (!lp_addr) {
+    __imp__sub_82F74490(ctx, base);
+    return;
+  }
+  const bool accum = REX_LOAD_U32(p + 32) != 0;
   const float f = LoadBeF32(base, flt + 28);
   const float one_minus_f = 1.0f - f;
   float lp = LoadBeF32(base, lp_addr);
@@ -1225,6 +1247,3 @@ extern "C" REX_FUNC(sub_82F74490) {
 #endif
   StoreBeF32(base, lp_addr, lp);
 }
-
-
-

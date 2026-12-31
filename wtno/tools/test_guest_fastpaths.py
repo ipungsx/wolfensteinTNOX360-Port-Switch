@@ -28,15 +28,13 @@ sample = b"""DEFINE_REX_FUNC(sub_00000001) {
 }
 DEFINE_REX_FUNC(sub_82E8FC50) {
     // db16cyc
-    simde_mm_pause();
 }
 """
 for eol in (b"\n", b"\r\n"):
     data = sample.replace(b"\n", eol)
     fast = optimize(data, Counter())
-    assert fast.count(b"DelayHint();") == 2
-    assert fast.count(b"simde_mm_pause();") == 1  # only inside sub_82E8FC50
-    assert optimize(fast, Counter()) == fast
+    assert fast.count(b"DelayHint();") == 1
+    assert fast.replace(b"\twtno::vmx::DelayHint();" + eol, b"") == data
 
 with TemporaryDirectory() as folder:
     root = Path(folder)
@@ -48,7 +46,7 @@ with TemporaryDirectory() as folder:
     link = tree / cpp.name
     for i in range(2):
         link.symlink_to(cpp)
-        assert install(src, tree, cache)["delay"] == 2
+        assert install(src, tree, cache)["delay"] == 1
         assert link.resolve() != cpp and cpp.read_bytes() == sample
         if i:
             assert link.stat().st_mtime_ns == stamp

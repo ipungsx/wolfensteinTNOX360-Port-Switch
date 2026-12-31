@@ -32,7 +32,7 @@ REVERSE = re.compile(
     rb"(?:REX_RAW_ADDR\([\w.]+\)|[\w.]+\.u8)\)), "
     rb"simde_mm_load_si128\(\(simde__m128i\*\)VectorMaskL\)\)"
 )
-HINT = re.compile(rb"(?m)^([ \t]*// db16cyc[ \t]*)(\r?\n)(?:[ \t]*simde_mm_pause\(\);[ \t]*(\r?\n))?(?![ \t]*wtno::vmx::DelayHint\()")
+HINT = re.compile(rb"(?m)^([ \t]*// db16cyc[ \t]*)(\r?\n)(?![ \t]*simde_mm_pause\()")
 FUNCTION = re.compile(rb"(?m)(?=^DEFINE_REX_FUNC\(\w+\) *\{)")
 
 
@@ -205,11 +205,10 @@ def optimize_guest(data, counts):
         return (b"wtno::vmx::ShiftRight<" + signed + b">(" + m[1] + b".u8, " +
                 m[3] + b".u8, " + m[4] + b".u8);")
 
-    if b"__sync_bool_compare_and_swap" in data or b"compare_exchange_strong" in data:
+    if b"__sync_bool_compare_and_swap" in data:
         data = interlocked(data, counts)
-        if b"__sync_bool_compare_and_swap" in data:
-            data, n = CAS.subn(rb"wtno::vmx::StoreConditional(reinterpret_cast<uint\1_t*>(REX_RAW_ADDR(ea)), \2, \3)", data)
-            counts["store_conditional"] += n
+        data, n = CAS.subn(rb"wtno::vmx::StoreConditional(reinterpret_cast<uint\1_t*>(REX_RAW_ADDR(ea)), \2, \3)", data)
+        counts["store_conditional"] += n
     if b"simde_mm_perm_epi8_(" in data:
         data, n = PERM_ONE.subn(rb"wtno::vmx::PermuteOne(\1, \2)", data)
         counts["perm_one"] += n
