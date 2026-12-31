@@ -5,7 +5,6 @@ Nintendo Switch homebrew port of **Wolfenstein: The New Order** for Xbox 360. Re
 ## Support
 
 [Ko-fi](https://ko-fi.com/ipungsx) · [Saweria](https://saweria.co/ipungsx)
-[Installation guide](INSTALL.md) · [Performance notes](wtno/PERFORMANCE.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 ## Current status
 
