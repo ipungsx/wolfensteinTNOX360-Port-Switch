@@ -1247,3 +1247,282 @@ extern "C" REX_FUNC(sub_82F74490) {
 #endif
   StoreBeF32(base, lp_addr, lp);
 }
+
+// ============================================================================
+// v0.6.2 Profiled Combat CPU Hotspots (from v0.6.1 Switch rex_perfil.log)
+// ============================================================================
+
+// 1. sub_82E8AC78: XThreadBD07320 (27-29% of a full Switch core) busy-spins
+//    with db16cyc polling *(p+16) == -275 && *(p+28) == -275 after calling
+//    sub_82E837C8. Replace the busy-spin with cooperative backoff.
+REX_EXTERN(__imp__sub_82E8AC78);
+REX_EXTERN(sub_82E837C8);
+extern "C" REX_FUNC(sub_82E8AC78) {
+  const uint32_t self = ctx.r3.u32;
+  const uint64_t saved_lr = ctx.lr;
+  const uint32_t saved_r1 = ctx.r1.u32;
+
+  const uint32_t frame_r1 = saved_r1 - 128u;
+  REX_STORE_U32(frame_r1, saved_r1);
+  ctx.r1.u32 = frame_r1;
+
+  const uint32_t stride = REX_LOAD_U32(self + 32);
+  const uint32_t count = REX_LOAD_U32(self + 36);
+  const uint32_t buf = REX_LOAD_U32(self + 40);
+
+  REX_STORE_U32(frame_r1 + 84, 18u);
+  REX_STORE_U32(frame_r1 + 92, 0u);
+  ctx.r3.u64 = self;
+  ctx.r4.s64 = 0;
+  ctx.r5.s64 = 24;
+  ctx.r6.s64 = 0;
+  ctx.r7.u64 = buf;
+  ctx.r8.s64 = 0;
+  ctx.r9.u64 = buf;
+  ctx.r10.s64 = static_cast<int64_t>(static_cast<int32_t>(stride)) *
+                static_cast<int64_t>(static_cast<int32_t>(count));
+  ctx.lr = 0x82E8ACC8u;
+  sub_82E837C8(ctx, base);
+
+  const uint32_t count2 = REX_LOAD_U32(self + 36);
+  if (count2 != 0) {
+    const uint32_t stride2 = REX_LOAD_U32(self + 32);
+    const uint32_t buf2 = REX_LOAD_U32(self + 40);
+    const uint32_t prod = static_cast<uint32_t>(
+        static_cast<int64_t>(static_cast<int32_t>(stride2)) *
+        static_cast<int64_t>(static_cast<int32_t>(count2)));
+    const uint32_t p = prod + buf2 - 32u;
+    const volatile uint32_t* p16 =
+        reinterpret_cast<const volatile uint32_t*>(base + p + 16u);
+    const volatile uint32_t* p28 =
+        reinterpret_cast<const volatile uint32_t*>(base + p + 28u);
+    const uint32_t pending_be = __builtin_bswap32(static_cast<uint32_t>(-275));
+    uint32_t spins = 0;
+    while (*p16 == pending_be && *p28 == pending_be) {
+      ++spins;
+#if defined(__SWITCH__)
+      if (spins <= 2) {
+        simde_mm_pause();
+      } else if (spins <= 6) {
+        svcSleepThread(0);
+      } else if (spins <= 22) {
+        svcSleepThread(50000);
+      } else {
+        svcSleepThread(150000);
+      }
+#else
+      simde_mm_pause();
+#endif
+    }
+  }
+
+  ctx.r1.u32 = saved_r1;
+  ctx.lr = saved_lr;
+}
+
+// 2. sub_82761098: 4x 64-bit popcount leaf called in the hottest combat job
+//    worker loop across all 4 parallel worker threads.
+//    Original uses 32 scalar byte shifts (vsrb) + 4x vperm128 LUTs.
+//    Popcount is endian-invariant; ARM64 NEON vcntq_u8 does it in ~6 ops.
+REX_EXTERN(__imp__sub_82761098);
+extern "C" REX_FUNC(sub_82761098) {
+  const uint32_t a_addr = ctx.r3.u32 & ~0xFu;
+  const uint32_t b_addr = ctx.r4.u32 & ~0xFu;
+#if defined(__aarch64__)
+  const uint8x16_t a_cnt = vcntq_u8(vld1q_u8(base + a_addr));
+  const uint8x16_t b_cnt = vcntq_u8(vld1q_u8(base + b_addr));
+  const uint64x2_t a64 = vpaddlq_u32(vpaddlq_u16(vpaddlq_u8(a_cnt)));
+  const uint64x2_t b64 = vpaddlq_u32(vpaddlq_u16(vpaddlq_u8(b_cnt)));
+  ctx.v1.u32[3] = static_cast<uint32_t>(vgetq_lane_u64(a64, 0));
+  ctx.v1.u32[2] = static_cast<uint32_t>(vgetq_lane_u64(a64, 1));
+  ctx.v1.u32[1] = static_cast<uint32_t>(vgetq_lane_u64(b64, 0));
+  ctx.v1.u32[0] = static_cast<uint32_t>(vgetq_lane_u64(b64, 1));
+#else
+  uint64_t a0, a1, b0, b1;
+  std::memcpy(&a0, base + a_addr + 0, sizeof(a0));
+  std::memcpy(&a1, base + a_addr + 8, sizeof(a1));
+  std::memcpy(&b0, base + b_addr + 0, sizeof(b0));
+  std::memcpy(&b1, base + b_addr + 8, sizeof(b1));
+  ctx.v1.u32[3] = static_cast<uint32_t>(__builtin_popcountll(a0));
+  ctx.v1.u32[2] = static_cast<uint32_t>(__builtin_popcountll(a1));
+  ctx.v1.u32[1] = static_cast<uint32_t>(__builtin_popcountll(b0));
+  ctx.v1.u32[0] = static_cast<uint32_t>(__builtin_popcountll(b1));
+#endif
+}
+
+// 3. sub_828A35E8: Leaf BSP line-of-sight segment traversal (~8-10% CPU on
+//    combat AI/audio/physics raycast threads).
+REX_EXTERN(__imp__sub_828A35E8);
+extern "C" REX_FUNC(sub_828A35E8) {
+  const uint32_t tree = ctx.r3.u32;
+  const uint32_t p0_addr = ctx.r4.u32;
+  const uint32_t p1_addr = ctx.r5.u32;
+  const uint32_t planes = REX_LOAD_U32(tree + 0);
+  const uint32_t nodes = REX_LOAD_U32(tree + 24);
+  const float w_const = LoadBeF32(base, 0x82071C3Cu);
+
+  float p0x = LoadBeF32(base, p0_addr + 0);
+  float p0y = LoadBeF32(base, p0_addr + 4);
+  float p0z = LoadBeF32(base, p0_addr + 8);
+  float p0w = w_const;
+
+  float p1x = LoadBeF32(base, p1_addr + 0);
+  float p1y = LoadBeF32(base, p1_addr + 4);
+  float p1z = LoadBeF32(base, p1_addr + 8);
+  float p1w = w_const;
+
+  struct StackEntry {
+    float p0x, p0y, p0z, p0w;
+    float p1x, p1y, p1z, p1w;
+    int32_t node;
+  };
+  StackEntry stack[128];
+  uint32_t sp = 0;
+  int32_t node = 1;
+
+  for (;;) {
+    if (node > 0) {
+      const uint32_t naddr = nodes + (static_cast<uint32_t>(node) << 3);
+      const uint32_t pidx = REX_LOAD_U32(naddr);
+      const uint32_t paddr = planes + (pidx << 4);
+      const float nx = LoadBeF32(base, paddr + 0);
+      const float ny = LoadBeF32(base, paddr + 4);
+      const float nz = LoadBeF32(base, paddr + 8);
+      const float nw = LoadBeF32(base, paddr + 12);
+
+      const float d0 = nx * p0x + ny * p0y + nz * p0z + nw * p0w;
+      const float d1 = nx * p1x + ny * p1y + nz * p1z + nw * p1w;
+      // cr6.eq (bit 5, extracted by rlwinm ...,27,31,31) is 1 iff vcmpgefp128 is all-false (!(d >= 0)).
+      const uint32_t s0 = !(d0 >= 0.0f) ? 1u : 0u;
+      const uint32_t s1 = !(d1 >= 0.0f) ? 1u : 0u;
+      if (s0 == s1) {
+        node = static_cast<int16_t>(REX_LOAD_U16(naddr + 4u + (s0 << 1)));
+      } else {
+        if (sp >= 128u) {
+          __imp__sub_828A35E8(ctx, base);
+          return;
+        }
+        const float inv = 1.0f / (d0 - d1);
+        const float t = d0 * inv;
+        const float mx = (p1x - p0x) * t + p0x;
+        const float my = (p1y - p0y) * t + p0y;
+        const float mz = (p1z - p0z) * t + p0z;
+        const float mw = (p1w - p0w) * t + p0w;
+        stack[sp++] = {mx, my, mz, mw, p1x, p1y, p1z, p1w,
+                       static_cast<int16_t>(REX_LOAD_U16(naddr + 4u + ((s0 ^ 1u) << 1)))};
+        p1x = mx;
+        p1y = my;
+        p1z = mz;
+        p1w = mw;
+        node = static_cast<int16_t>(REX_LOAD_U16(naddr + 4u + (s0 << 1)));
+      }
+    } else if (node == 0) {
+      ctx.r3.s64 = 1;
+      return;
+    } else {
+      if (sp == 0) {
+        ctx.r3.s64 = 0;
+        return;
+      }
+      const StackEntry& e = stack[--sp];
+      p0x = e.p0x; p0y = e.p0y; p0z = e.p0z; p0w = e.p0w;
+      p1x = e.p1x; p1y = e.p1y; p1z = e.p1z; p1w = e.p1w;
+      node = e.node;
+    }
+  }
+}
+
+// 4. sub_8265BA18: KD-tree AABB spatial entity query (#1 guest function on
+//    Main Thread Wolfenstein The).
+REX_EXTERN(__imp__sub_8265BA18);
+REX_EXTERN(sub_82E023D8);
+extern "C" REX_FUNC(sub_8265BA18) {
+  const uint32_t world = ctx.r3.u32;
+  const uint32_t bounds = ctx.r4.u32;
+  const uint32_t mask = ctx.r5.u32;
+  const uint32_t out_list = ctx.r6.u32;
+  const int32_t max_count = ctx.r7.s32;
+
+  const float bmin0 = LoadBeF32(base, bounds + 0);
+  const float bmax0 = LoadBeF32(base, bounds + 12);
+  if (bmin0 > bmax0) { ctx.r3.s64 = 0; return; }
+  const float bmin1 = LoadBeF32(base, bounds + 4);
+  const float bmax1 = LoadBeF32(base, bounds + 16);
+  if (bmin1 > bmax1) { ctx.r3.s64 = 0; return; }
+  const float bmin2 = LoadBeF32(base, bounds + 8);
+  const float bmax2 = LoadBeF32(base, bounds + 20);
+  if (bmin2 > bmax2) { ctx.r3.s64 = 0; return; }
+  if (REX_LOAD_U32(world + 88) == 0) { ctx.r3.s64 = 0; return; }
+
+  const uint32_t counter_addr = world + 163920u;
+  const uint32_t query_id = REX_LOAD_U32(counter_addr) + 1u;
+  REX_STORE_U32(counter_addr, query_id);
+
+  const float eps = LoadBeF32(base, 0x82091984u);
+  const float qmin[3] = {bmin0 - eps, bmin1 - eps, bmin2 - eps};
+  const float qmax[3] = {bmax0 + eps, bmax1 + eps, bmax2 + eps};
+
+  uint32_t node = REX_LOAD_U32(world + 84);
+  uint32_t stack[128];
+  uint32_t sp = 0;
+  int32_t count = 0;
+
+  for (;;) {
+    for (;;) {
+      const int32_t axis = static_cast<int32_t>(REX_LOAD_U32(node + 0));
+      if (axis == -1) break;
+      const float split = LoadBeF32(base, node + 4);
+      if (qmin[axis] > split) {
+        node = REX_LOAD_U32(node + 8);
+      } else if (qmax[axis] < split) {
+        node = REX_LOAD_U32(node + 12);
+      } else {
+        if (sp < 128u) {
+          stack[sp++] = REX_LOAD_U32(node + 12);
+        }
+        node = REX_LOAD_U32(node + 8);
+      }
+    }
+
+    uint32_t link = REX_LOAD_U32(node + 16);
+    while (link != 0) {
+      const uint32_t ent = REX_LOAD_U32(link + 0);
+      if ((REX_LOAD_U32(ent + 8) & 0x80000000u) != 0) {
+        const uint32_t cur_qid = REX_LOAD_U32(counter_addr);
+        if (REX_LOAD_U32(ent + 24) != cur_qid &&
+            (REX_LOAD_U32(ent + 28) & mask) != 0) {
+          const float emin0 = LoadBeF32(base, ent + 80);
+          const float emin1 = LoadBeF32(base, ent + 84);
+          const float emin2 = LoadBeF32(base, ent + 88);
+          const float emax0 = LoadBeF32(base, ent + 92);
+          const float emax1 = LoadBeF32(base, ent + 96);
+          const float emax2 = LoadBeF32(base, ent + 100);
+          if (!(qmin[0] > emax0 || qmin[1] > emax1 || qmin[2] > emax2 ||
+                emin0 > qmax[0] || emin1 > qmax[1] || emin2 > qmax[2])) {
+            if (count >= max_count) {
+              break;
+            }
+            REX_STORE_U32(ent + 24, cur_qid);
+            REX_STORE_U32(out_list + static_cast<uint32_t>(count) * 4u, ent);
+            ++count;
+          }
+        }
+      }
+      link = REX_LOAD_U32(link + 12);
+    }
+
+    if (sp == 0) break;
+    node = stack[--sp];
+  }
+
+  if (count >= max_count) {
+    const uint64_t saved_lr = ctx.lr;
+    ctx.r3.u64 = 0x821AE4E8u;
+    ctx.r4.s64 = max_count;
+    ctx.lr = 0x8265BC54u;
+    sub_82E023D8(ctx, base);
+    ctx.lr = saved_lr;
+  }
+  ctx.r3.s64 = count;
+}
+

@@ -1,0 +1,16 @@
+diff --git a/src/system/util/object_table.cpp b/src/system/util/object_table.cpp
+index 6fbabd2..edd3b3f 100644
+--- a/src/system/util/object_table.cpp
++++ b/src/system/util/object_table.cpp
+@@ -51,6 +51,11 @@ X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
+     ObjectTableEntry& entry = table_[slot];
+     if (!entry.object) {
+       *out_slot = slot;
++      uint32_t next = slot + 1;
++      if (next >= table_capacity_) {
++        next = 1;
++      }
++      last_free_entry_ = next;
+       return X_STATUS_SUCCESS;
+     }
+     scan_count++;
