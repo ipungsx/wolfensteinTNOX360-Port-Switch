@@ -1,5 +1,9 @@
 # wtno-nx
 
+## Support
+
+[Ko-fi](https://ko-fi.com/ipungsx) · [Saweria](https://saweria.co/ipungsx)
+
 An experimental Nintendo Switch homebrew port of **Wolfenstein: The New Order** for Xbox 360. ReXGlue v0.10.0 recompiles the game's PowerPC code to C++ on your computer. The Switch build uses the rexglue-sdk-nx runtime and deko3d renderer.
 
 [Installation guide](INSTALL.md) · [Performance notes](wtno/PERFORMANCE.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
@@ -50,6 +54,3 @@ The repository provides source, scripts and patches. Game code, assets and shade
 
 This unofficial fan project is independent of MachineGames, Bethesda Softworks, ZeniMax Media, Microsoft and Nintendo. All trademarks belong to their respective owners.
 
-## Support
-
-[Ko-fi](https://ko-fi.com/ipungsx) · [Saweria](https://saweria.co/ipungsx)
