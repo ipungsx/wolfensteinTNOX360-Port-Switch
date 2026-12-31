@@ -20,9 +20,9 @@ reader = part(gpu, "struct Reader {", "bool Compare(")
 write = part(gpu, "  void WriteRange(", "  // The guest can see")
 expand = part(tex, "static constexpr auto kPacked565", "constexpr uint16_t kSwizzleRRRR")
 strips = part(tex, "          struct Tramo {", "          std::array<size_t, 16> offset_mip")
-sync = part(menu, "  EscribirCVar(mem, 0x8349E650u,", "\n}")
+sync = part(menu, "  // Capture the guest engine's true stock defaults", "\n}")
 swap = part(gpu, "case xenos::PM4_XE_SWAP:", "case xenos::PM4_INDIRECT_BUFFER:")
-assert swap.index("gameplay_frame = frame_.draws >= 60") < swap.index("FrameTraceSwap();")
+assert swap.index("real_draws = frame_.sent_draws") < swap.index("FrameTraceSwap();")
 assert "SincronizarInvitado(memory_, gameplay_frame)" in swap
 assert "REXCVAR_DEFINE_BOOL(wtno_limit_vt, false," in menu
 
@@ -161,19 +161,40 @@ void test_colors() {
 }
 
 #define REXCVAR_GET(name) name
+#define REXLOG_INFO(...) ((void)0)
 void test_profile() {
   std::map<unsigned,int> mem;
+  mem[0x834C8E80u] = 16; mem[0x834D4F00u] = 64; mem[0x834D54A0u] = 2; mem[0x835161B8u] = 4;
+  auto LeerCVar=[](auto& m,unsigned a){return m.count(a)?m.at(a):0;};
   auto EscribirCVar=[](auto& m,unsigned a,int v){m[a]=v;};
-  int wtno_vt_max_ppf=1, wtno_max_voces=24;
-  bool wtno_audio_reverb=false;
-  for(bool en_escena_3d:{true,false}) for(bool wtno_limit_vt:{false,true}) {
-    mem.clear();
+  auto EscribirCVarFloat=[](auto& m,unsigned a,float v){int bits; std::memcpy(&bits,&v,4); m[a]=bits;};
+  auto EscribirCVarConFlag=[&](auto& m,unsigned base,int v){
+    if(!m.count(base+0x20u)||m[base+0x20u]!=v){
+      m[base+0x20u]=v; EscribirCVarFloat(m,base+0x24u,float(v)); m[base+0x34u]|=0x20000;
+    }
+  };
+  int wtno_vt_max_ppf=1, wtno_max_voces=24, wtno_job_threads=2;
+  bool wtno_audio_reverb=false, wtno_limit_vt=false;
+  auto run=[&](bool en_escena_3d) {
 """ + sync + r"""
-    assert(mem.at(0x8349E650u)==1);
-    assert(mem.at(0x834C8E80u)==(wtno_limit_vt && en_escena_3d ? 1 : 16));
-    assert(mem.at(0x834D4F00u)==(en_escena_3d ? 24 : 48));
-    assert(mem.at(0x834D54A0u)==!en_escena_3d);
-  }
+  };
+  // Boot/menu/loading: never clobber stock values!
+  run(false);
+  assert(mem[0x834C8E80u]==16 && mem[0x834D4F00u]==64 && mem[0x834D54A0u]==2 && mem[0x835161B8u]==4);
+  assert(mem.count(0x835161CCu)==0);
+  // Enter 3D gameplay (wtno_limit_vt=false): apply jobs_numThreads=2 with CVAR_MODIFIED, voces=24, reverb=0, keep vt_maxPPF=16.
+  run(true);
+  assert(mem[0x834C8E80u]==16 && mem[0x834D4F00u]==24 && mem[0x834D54A0u]==0 && mem[0x835161B8u]==2);
+  assert((mem[0x835161CCu]&0x20000)!=0);
+  // Toggle wtno_limit_vt=true in 3D gameplay.
+  wtno_limit_vt=true;
+  run(true);
+  assert(mem[0x834C8E80u]==1);
+  // Exit 3D gameplay back to loading: restore exact captured stock values and signal CVAR_MODIFIED.
+  mem[0x835161CCu]=0;
+  run(false);
+  assert(mem[0x834C8E80u]==16 && mem[0x834D4F00u]==64 && mem[0x834D54A0u]==2 && mem[0x835161B8u]==4);
+  assert((mem[0x835161CCu]&0x20000)!=0);
 }
 int main(){
   test_ring(); test_colors(); test_strips(); test_profile();

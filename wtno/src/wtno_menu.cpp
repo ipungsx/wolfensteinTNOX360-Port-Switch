@@ -512,6 +512,11 @@ bool Filtro(size_t ranura, uint64_t botones) {
   return true;  // the game does not see the controller while the menu is open
 }
 
+inline int32_t LeerCVar(rex::memory::Memory* mem, uint32_t addr) {
+  volatile uint32_t* slot = mem->TranslateVirtual<uint32_t*>(addr);
+  return static_cast<int32_t>(__builtin_bswap32(*slot));
+}
+
 inline void EscribirCVar(rex::memory::Memory* mem, uint32_t addr, int32_t valor) {
   // Guest workers read these settings throughout the frame. Recheck every
   // swap so the guest can reset them on a level load, but avoid dirtying
@@ -523,6 +528,19 @@ inline void EscribirCVar(rex::memory::Memory* mem, uint32_t addr, int32_t valor)
 
 inline void EscribirCVarFloat(rex::memory::Memory* mem, uint32_t addr, float valor) {
   EscribirCVar(mem, addr, std::bit_cast<int32_t>(valor));
+}
+
+inline void EscribirCVarConFlag(rex::memory::Memory* mem, uint32_t base_addr, int32_t valor) {
+  // Write +0x20 (int), +0x24 (float) and set CVAR_MODIFIED (0x20000 at +0x34) when the value changed.
+  volatile uint32_t* slot_i = mem->TranslateVirtual<uint32_t*>(base_addr + 0x20u);
+  const uint32_t encoded_i = __builtin_bswap32(static_cast<uint32_t>(valor));
+  if (*slot_i != encoded_i) {
+    *slot_i = encoded_i;
+    EscribirCVarFloat(mem, base_addr + 0x24u, static_cast<float>(valor));
+    volatile uint32_t* slot_flags = mem->TranslateVirtual<uint32_t*>(base_addr + 0x34u);
+    const uint32_t flags = __builtin_bswap32(*slot_flags);
+    *slot_flags = __builtin_bswap32(flags | 0x20000u);
+  }
 }
 
 // FXAA, AMD FSR 1.0, brightness and gamma in the output pass.
@@ -609,21 +627,52 @@ void SincronizarInvitado(rex::memory::Memory* mem, bool en_escena_3d) {
   EscribirCVar(mem, 0x834B6E00u, REXCVAR_GET(wtno_distorsion) ? 0 : 1);            // r_skipDistortionSurfaces
   EscribirCVar(mem, 0x83498510u, REXCVAR_GET(wtno_detalle) ? 0 : 1);               // r_skipDetail
   EscribirCVar(mem, 0x83498270u, REXCVAR_GET(wtno_tela) ? 0 : 1);                  // r_skipCloth
-  if (const int32_t hilos = REXCVAR_GET(wtno_job_threads); hilos > 0) {
-    EscribirCVar(mem, 0x835161B8u, hilos);                                         // jobs_numThreads
+  // Capture the guest engine's true stock defaults before applying any 3D gameplay throttles, so boot,
+  // Main Menu, and level loading screens stay untouched and never stall audio/VT initialization.
+  static bool g_stock_capturado = false;
+  static bool g_3d_aplicado = false;
+  static int32_t g_stock_vt_ppf = 16;
+  static int32_t g_stock_voces = 48;
+  static int32_t g_stock_reverb = 1;
+  static int32_t g_stock_jobs = 4;
+  if (!g_stock_capturado && !en_escena_3d) {
+    g_stock_vt_ppf = LeerCVar(mem, 0x834C8E80u);
+    g_stock_voces = LeerCVar(mem, 0x834D4F00u);
+    g_stock_reverb = LeerCVar(mem, 0x834D54A0u);
+    g_stock_jobs = LeerCVar(mem, 0x835161B8u);
+    g_stock_capturado = true;
+    REXLOG_INFO("wtno: stock guest CVars captured: vt_maxPPF={}, s_maxEmitterChannels={}, s_reverb={}, jobs_numThreads={}",
+                g_stock_vt_ppf, g_stock_voces, g_stock_reverb, g_stock_jobs);
   }
-  EscribirCVar(mem, 0x8349E650u, 1);  // Preserve impact decals during gameplay and loading.
-  // Open-area & intense-combat CPU optimizations: only active in 3D gameplay (en_escena_3d),
-  // kept at Xbox 360 stock during loading screens so initial VT pre-warm and audio init never stall.
   if (en_escena_3d) {
-    const int pages = REXCVAR_GET(wtno_limit_vt) ? std::clamp(REXCVAR_GET(wtno_vt_max_ppf), 1, 16) : 16;
-    EscribirCVar(mem, 0x834C8E80u, pages);                                               // vt_maxPPF
-    EscribirCVar(mem, 0x834D4F00u, std::clamp(REXCVAR_GET(wtno_max_voces), 12, 1024));  // s_maxEmitterChannels
-    EscribirCVar(mem, 0x834D54A0u, REXCVAR_GET(wtno_audio_reverb) ? 1 : 0);             // s_reverb
-  } else {
-    EscribirCVar(mem, 0x834C8E80u, 16);                                                 // vt_maxPPF (stock load)
-    EscribirCVar(mem, 0x834D4F00u, 48);                                                 // s_maxEmitterChannels
-    EscribirCVar(mem, 0x834D54A0u, 1);                                                  // s_reverb (stock load)
+    g_3d_aplicado = true;
+    if (const int32_t hilos = REXCVAR_GET(wtno_job_threads); hilos > 0) {
+      EscribirCVarConFlag(mem, 0x83516198u, hilos);                                       // jobs_numThreads
+    }
+    if (REXCVAR_GET(wtno_limit_vt)) {
+      const int32_t pages = std::clamp(REXCVAR_GET(wtno_vt_max_ppf), 1, 16);
+      EscribirCVar(mem, 0x834C8E80u, pages);                                              // vt_maxPPF
+      EscribirCVarFloat(mem, 0x834C8E84u, static_cast<float>(pages));
+    } else if (g_stock_capturado) {
+      EscribirCVar(mem, 0x834C8E80u, g_stock_vt_ppf);
+      EscribirCVarFloat(mem, 0x834C8E84u, static_cast<float>(g_stock_vt_ppf));
+    }
+    const int32_t voces = std::clamp(REXCVAR_GET(wtno_max_voces), 12, 1024);
+    EscribirCVar(mem, 0x834D4F00u, voces);                                                // s_maxEmitterChannels
+    EscribirCVarFloat(mem, 0x834D4F04u, static_cast<float>(voces));
+    const int32_t reverb = REXCVAR_GET(wtno_audio_reverb) ? (g_stock_reverb ? g_stock_reverb : 1) : 0;
+    EscribirCVar(mem, 0x834D54A0u, reverb);                                               // s_reverb
+    EscribirCVarFloat(mem, 0x834D54A4u, static_cast<float>(reverb));
+  } else if (g_3d_aplicado && g_stock_capturado) {
+    // Restore exact captured stock values when leaving 3D gameplay (e.g. next level load or return to menu).
+    g_3d_aplicado = false;
+    EscribirCVarConFlag(mem, 0x83516198u, g_stock_jobs);
+    EscribirCVar(mem, 0x834C8E80u, g_stock_vt_ppf);
+    EscribirCVarFloat(mem, 0x834C8E84u, static_cast<float>(g_stock_vt_ppf));
+    EscribirCVar(mem, 0x834D4F00u, g_stock_voces);
+    EscribirCVarFloat(mem, 0x834D4F04u, static_cast<float>(g_stock_voces));
+    EscribirCVar(mem, 0x834D54A0u, g_stock_reverb);
+    EscribirCVarFloat(mem, 0x834D54A4u, static_cast<float>(g_stock_reverb));
   }
 }
 

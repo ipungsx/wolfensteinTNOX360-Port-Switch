@@ -89,9 +89,10 @@ class WtnoApp : public rex::ReXApp {
     DefaultFlag("nfsmw_io_rangos_mb", "128");
     // id Tech 5 MegaTexture pages are 64 KB; default 256 KB floor skipped 100% of VT reads (0% cache hit, 37% re-reads).
     DefaultFlag("nfsmw_io_rangos_min_kb", "64");
-    // Pipeline GPU earlier on 160-230 draw frames (cuts 5-10 ms/frame GPU idle gap) and halve static mesh hashing.
+    // Pipeline GPU earlier on 160-230 draw frames (cuts 5-10 ms/frame GPU idle gap).
+    // Keep confianza=1 so dynamic UI/Scaleform vertex buffers never bind stale data across menu frames.
     DefaultFlag("nfsmw_dk_envio_parcial", "80");
-    DefaultFlag("nfsmw_dk_geometria_confianza", "2");
+    DefaultFlag("nfsmw_dk_geometria_confianza", "1");
     DefaultFlag("audio_switch_tramas_en_cola", "16");
 #else
     DefaultFlag("gpu_plugin", "xenos");

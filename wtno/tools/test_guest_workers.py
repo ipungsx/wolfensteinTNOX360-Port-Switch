@@ -46,6 +46,42 @@ for bad in [add.replace(b"r11", b"ctx.r3"), add.replace(b"ctx.r4", b"ctx.r3"),
             operation(b"", b"r11"), operation(b"r11.u64 = r11.u64 + r11.u64;", b"r11")]:
     assert interlocked(bad, Counter()) == bad
 
+# Also test ReXGlue v0.10.0 std::atomic compare_exchange_strong with MSR lock wrapper.
+v10_add = b"""DEFINE_REX_FUNC(sub_82002000) {
+    REX_FUNC_PROLOGUE();
+loc_82002004:
+    // mfmsr r9
+    ctx.r9.u64 = REX_CHECK_GLOBAL_LOCK();
+    // mtmsrd r13,1
+    ctx.msr = (ctx.r13.u32 & 0x8020) | (ctx.msr & ~0x8020);
+    REX_ENTER_GLOBAL_LOCK();
+    // lwarx r10,0,r11
+    ea = r11.u32;
+    reserved_address = ea;
+    reserved.u32 = *(uint32_t*)REX_RAW_ADDR(ea);
+    ctx.r10.u64 = __builtin_bswap32(reserved.u32);
+    // addi r10,r10,-1
+    ctx.r10.s64 = ctx.r10.s64 + -1;
+    // stwcx. r10,0,r11
+    ea = r11.u32;
+    cr0.lt = 0;
+    cr0.gt = 0;
+    cr0.eq = reserved_address == ea && reinterpret_cast<std::atomic<uint32_t>*>(REX_RAW_ADDR(ea))->compare_exchange_strong(reserved.u32, __builtin_bswap32(ctx.r10.u32), std::memory_order_acq_rel, std::memory_order_acquire);
+    reserved_address = ~uint64_t(0);
+    // mtmsrd r9,1
+    ctx.msr = (ctx.r9.u32 & 0x8020) | (ctx.msr & ~0x8020);
+    REX_LEAVE_GLOBAL_LOCK();
+    // bne 0x82002004
+    if (!cr0.eq) goto loc_82002004;
+}
+"""
+c_v10 = Counter()
+fast_v10 = optimize(v10_add, c_v10)
+assert c_v10["interlocked_add"] == 1 and b"wtno::vmx::AddBE32" in fast_v10
+assert b"REX_ENTER_GLOBAL_LOCK();" in fast_v10 and b"REX_LEAVE_GLOBAL_LOCK();" in fast_v10
+assert b"reserved_address = ~uint64_t(0);" in fast_v10 and optimize(fast_v10, Counter()) == fast_v10
+assert interlocked(v10_add.replace(b"REX_LEAVE_GLOBAL_LOCK();", b""), Counter()) == v10_add.replace(b"REX_LEAVE_GLOBAL_LOCK();", b"")
+
 loop = b"""DEFINE_REX_FUNC(sub_82001000) {
     REX_FUNC_PROLOGUE();
     before(ctx, base);

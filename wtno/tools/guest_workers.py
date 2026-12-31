@@ -26,52 +26,102 @@ ATOMIC = re.compile(
     rb"if \(!(?P=cr)\.eq\) goto (?P=label);[ \t]*(?=\r?$)"
 )
 
+ATOMIC_V10 = re.compile(
+    rb"(?m)^(?P<label>loc_[0-9A-Fa-f]{8}):" + GAP +
+    rb"(?P<lock>(?P<msr_r>" + REG + rb")\.u64 = REX_CHECK_GLOBAL_LOCK\(\);" + GAP +
+    rb"ctx\.msr = \((?P<msr_src>" + REG + rb")\.u32 & 0x8020\) \| \(ctx\.msr & ~0x8020\);" + GAP +
+    rb"REX_ENTER_GLOBAL_LOCK\(\);" + GAP + rb")?"
+    rb"ea = (?P<ptr>" + REG + rb")\.u32;" + GAP +
+    rb"reserved_address = ea;" + GAP +
+    rb"(?P<res>(?:ctx\.)?reserved)\.u32 = \*\(uint32_t\*\)REX_RAW_ADDR\(ea\);" + GAP +
+    rb"(?P<old>" + REG + rb")\.u64 = __builtin_bswap32\((?P=res)\.u32\);" + GAP +
+    rb"(?:(?P<math>(?P<dst>" + REG + rb")\.(?P<field>[us]64) = "
+    rb"(?P<x>" + REG + rb")\.(?P=field) \+ (?P<y>-?[0-9]+|" + REG + rb"\.(?P=field));)" + GAP + rb")?"
+    rb"ea = (?P=ptr)\.u32;" + GAP +
+    rb"(?P<cr>(?:ctx\.)?cr0)\.lt = 0;" + GAP +
+    rb"(?P=cr)\.gt = 0;" + GAP +
+    rb"(?P=cr)\.eq = reserved_address == ea && reinterpret_cast<std::atomic<uint32_t>\*>\(REX_RAW_ADDR\(ea\)\)->compare_exchange_strong\("
+    rb"(?P=res)\.u32, __builtin_bswap32\((?P<src>" + REG + rb")\.u32\), std::memory_order_acq_rel, std::memory_order_acquire\);" + GAP +
+    rb"reserved_address = ~uint64_t\(0\);" + GAP +
+    rb"(?P<unlock>ctx\.msr = \((?P=msr_r)\.u32 & 0x8020\) \| \(ctx\.msr & ~0x8020\);" + GAP +
+    rb"REX_LEAVE_GLOBAL_LOCK\(\);" + GAP + rb")?"
+    rb"if \(!(?P=cr)\.eq\) goto (?P=label);[ \t]*(?=\r?$)"
+)
+
+
+def _replace_interlocked(m, counts, v10):
+    # The address, increment/exchange value must be loop invariant.
+    # A failed attempt may otherwise change the next attempt's inputs.
+    if v10 and bool(m["lock"]) != bool(m["unlock"]):
+        return m[0]
+    name = lambda r: r.removeprefix(b"ctx.")
+    old, src, ptr = m["old"], m["src"], m["ptr"]
+    if name(ptr) in (name(old), name(src)):
+        return m[0]
+    if v10 and m["lock"] and name(m["msr_r"]) in (name(ptr), name(src), name(m["msr_src"])):
+        return m[0]
+    if m["math"]:
+        if m["dst"] != src:
+            return m[0]
+        if m["field"] == b"s64":
+            if m["x"] != old or not re.fullmatch(rb"-?[0-9]+", m["y"]):
+                return m[0]
+            delta = b"uint32_t(" + m["y"] + b")"
+        else:
+            if not m["y"].endswith(b".u64"):
+                return m[0]
+            left, right = m["x"], m["y"][:-4]
+            if old not in (left, right):
+                return m[0]
+            add = right if left == old else left
+            if name(add) in (name(old), name(src)):
+                return m[0]
+            if v10 and m["lock"] and name(m["msr_r"]) == name(add):
+                return m[0]
+            delta = add + b".u32"
+        op = b"wtno::vmx::AddBE32"
+        counts["interlocked_add"] += 1
+    else:
+        if name(src) == name(old):
+            return m[0]
+        op, delta = b"wtno::vmx::ExchangeBE32", src + b".u32"
+        counts["interlocked_exchange"] += 1
+    # Replay the exact register writeback from the successful iteration,
+    # including the full 64-bit sum and the raw, pre-swap reservation.
+    nl = b"\r\n\t" if b"\r\n" in m[0] else b"\n\t"
+    cr = m["cr"]
+    lines = [m["label"] + b":"]
+    if v10 and m["lock"]:
+        lines.extend([
+            m["msr_r"] + b".u64 = REX_CHECK_GLOBAL_LOCK();",
+            b"ctx.msr = (" + m["msr_src"] + b".u32 & 0x8020) | (ctx.msr & ~0x8020);",
+            b"REX_ENTER_GLOBAL_LOCK();",
+        ])
+    lines.extend([
+        b"ea = " + ptr + b".u32;",
+        m["res"] + b".u32 = " + op + b"(reinterpret_cast<uint32_t*>(REX_RAW_ADDR(ea)), " + delta + b");",
+        old + b".u64 = __builtin_bswap32(" + m["res"] + b".u32);",
+        *([m["math"]] if m["math"] else []),
+        cr + b".lt = 0;", cr + b".gt = 0;", cr + b".eq = 1;",
+    ])
+    if v10:
+        lines.append(b"reserved_address = ~uint64_t(0);")
+        if m["unlock"]:
+            lines.extend([
+                b"ctx.msr = (" + m["msr_r"] + b".u32 & 0x8020) | (ctx.msr & ~0x8020);",
+                b"REX_LEAVE_GLOBAL_LOCK();",
+            ])
+    else:
+        lines.append(cr + b".so = " + m["xer"] + b".so;")
+    return nl.join(lines)
+
 
 def interlocked(data, counts):
-    def replace(m):
-        # The address, increment/exchange value must be loop invariant.
-        # A failed attempt may otherwise change the next attempt's inputs.
-        name = lambda r: r.removeprefix(b"ctx.")
-        old, src, ptr = m["old"], m["src"], m["ptr"]
-        if name(ptr) in (name(old), name(src)):
-            return m[0]
-        if m["math"]:
-            if m["dst"] != src:
-                return m[0]
-            if m["field"] == b"s64":
-                if m["x"] != old or not re.fullmatch(rb"-?[0-9]+", m["y"]):
-                    return m[0]
-                delta = b"uint32_t(" + m["y"] + b")"
-            else:
-                if not m["y"].endswith(b".u64"):
-                    return m[0]
-                left, right = m["x"], m["y"][:-4]
-                if old not in (left, right):
-                    return m[0]
-                add = right if left == old else left
-                if name(add) in (name(old), name(src)):
-                    return m[0]
-                delta = add + b".u32"
-            op = b"wtno::vmx::AddBE32"
-            counts["interlocked_add"] += 1
-        else:
-            if name(src) == name(old):
-                return m[0]
-            op, delta = b"wtno::vmx::ExchangeBE32", src + b".u32"
-            counts["interlocked_exchange"] += 1
-        # Replay the exact register writeback from the successful iteration,
-        # including the full 64-bit sum and the raw, pre-swap reservation.
-        nl = b"\r\n\t" if b"\r\n" in m[0] else b"\n\t"
-        cr = m["cr"]
-        return nl.join([
-            m["label"] + b":", b"ea = " + ptr + b".u32;",
-            m["res"] + b".u32 = " + op + b"(reinterpret_cast<uint32_t*>(REX_RAW_ADDR(ea)), " + delta + b");",
-            old + b".u64 = __builtin_bswap32(" + m["res"] + b".u32);",
-            *([m["math"]] if m["math"] else []),
-            cr + b".lt = 0;", cr + b".gt = 0;", cr + b".eq = 1;", cr + b".so = " + m["xer"] + b".so;",
-        ])
-
-    return ATOMIC.sub(replace, data)
+    if b"__sync_bool_compare_and_swap" in data:
+        data = ATOMIC.sub(lambda m: _replace_interlocked(m, counts, False), data)
+    if b"compare_exchange_strong" in data:
+        data = ATOMIC_V10.sub(lambda m: _replace_interlocked(m, counts, True), data)
+    return data
 
 
 # Only a single straight-line body ending in a conditional back edge.

@@ -1,12 +1,40 @@
 # Render-path performance testing
 
-Version 0.5.9 targets CPU work in game threads, vertex conversions and
-voice mixing during combat. The graphics menu (ZL + ZR + Minus)
-shows the configured version and commit. Use RECONFIGURE=1 wtno/tools/build_linux.sh
-after switching commits to refresh the Git ID in a cached build.
-Use the same graphics preset, clock, checkpoint and shader cache for each comparison.
-There are no changes to resolution, shadows, LOD, filtering, particles, lighting, distortion,
-decal collision, mip selection or the frequency of texture checks.
+Version 0.6.0 fixes the loading-screen idle hang and Main Menu flicker glitch
+while eliminating major combat CPU bottlenecks without sacrificing visual
+quality. The graphics menu (ZL + ZR + Minus) shows the configured version and
+commit. Use `RECONFIGURE=1 wtno/tools/build_linux.sh` after switching commits
+to refresh the Git ID in a cached build.
+
+## Fixes and combat CPU changes in 0.6.0
+
+- **Loading idle hang fix (`wtno_gpu.cpp`, `wtno_menu.cpp`):** Count real
+  rendered draws (`frame_.sent_draws`, excluding clears and D3D null VS) with
+  15-frame enter (`>= 80`) / 3-frame exit (`< 60`) hysteresis so Main Menu
+  (~40 real draws) never trips 3D gameplay throttles before level loading.
+  Capture the guest engine's true stock values (`vt_maxPPF`,
+  `s_maxEmitterChannels`, `s_reverb`, `jobs_numThreads`) on first swap and
+  leave boot, menu, and loading screens untouched.
+- **Main Menu flicker fix (`wtno_app.h`, `wtno_gpu.cpp`):** Set
+  `nfsmw_dk_geometria_confianza = 1` so dynamic Scaleform/UI vertex buffers are
+  never bound stale on alternating frames, and preserve depth on mode-5
+  stencil-only clears (`depthcontrol 0x8701`).
+- **Combat CPU optimizations (`wtno_menu.cpp`, `guest_workers.py`,
+  `guest_fastpaths.py`, `wtno_cpu.cpp`):**
+  - Set `CVAR_MODIFIED` (`0x20000` at `0x835161CC`) when updating
+    `jobs_numThreads` so `idParallelJobManager` (`sub_82E28B38`) actually
+    applies `wtno_job_threads = 2` during 3D gameplay while keeping stock
+    workers during loading.
+  - Match ReXGlue v0.10.0 `std::atomic::compare_exchange_strong` (with MSR lock
+    wrappers) in `guest_workers.py::interlocked()`, activating 245 ARM64
+    `ldaxr`/`stlxr` atomic loops (`221 AddBE32` + `24 ExchangeBE32`).
+  - Replace `simde_mm_pause();` after `// db16cyc` with cooperative
+    `wtno::vmx::DelayHint()` across 13 spin-wait sites in 10 XAudio2 and
+    engine/job functions (excluding `sub_82E8FC50`).
+  - Add 6 native ARM64 NEON XAudio2 volume/LP mixer hooks: `sub_82F62280`
+    (float 1->2), `sub_82F62468` (float 1->6), `sub_82F62878` (float 2->6),
+    `sub_82F64B30` (int16 1->6), `sub_82F64F78` (int16 diagonal), and
+    `sub_82F74490` (1-pole LP + 1->2).
 
 ## Combat CPU changes in 0.5.9
 
