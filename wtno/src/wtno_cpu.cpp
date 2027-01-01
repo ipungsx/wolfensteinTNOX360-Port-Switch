@@ -1301,7 +1301,7 @@ extern "C" REX_FUNC(sub_82E8AC78) {
     while (*p16 == pending_be && *p28 == pending_be) {
       ++spins;
 #if defined(__SWITCH__)
-      if (spins <= 2) {
+      if (spins <= 2 || ppc_msr_cerrojo_global_() || ppc_msr_profundidad_()) {
         simde_mm_pause();
       } else if (spins <= 6) {
         svcSleepThread(0);
@@ -1517,10 +1517,15 @@ extern "C" REX_FUNC(sub_8265BA18) {
 
   if (count >= max_count) {
     const uint64_t saved_lr = ctx.lr;
+    const uint32_t saved_r1 = ctx.r1.u32;
+    const uint32_t frame_r1 = saved_r1 - 64u;
+    REX_STORE_U32(frame_r1, saved_r1);
+    ctx.r1.u32 = frame_r1;
     ctx.r3.u64 = 0x821AE4E8u;
     ctx.r4.s64 = max_count;
     ctx.lr = 0x8265BC54u;
     sub_82E023D8(ctx, base);
+    ctx.r1.u32 = saved_r1;
     ctx.lr = saved_lr;
   }
   ctx.r3.s64 = count;
