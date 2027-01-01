@@ -1531,3 +1531,39 @@ extern "C" REX_FUNC(sub_8265BA18) {
   ctx.r3.s64 = count;
 }
 
+// ============================================================================
+// v0.6.3 Multi-Enemy Combat CPU Hotspots (from v0.6.2 Switch rex_perfil.log)
+// ============================================================================
+
+// 5. sub_8282E250: HD-Photo/JPEG-XR 6-byte bitstream refill called 31 times
+//    inside #1 multi-enemy hotspot sub_82832668 across all 4 worker threads.
+REX_EXTERN(__imp__sub_8282E250);
+extern "C" REX_FUNC(sub_8282E250) {
+  const uint32_t bs = ctx.r3.u32;
+  const uint32_t buf_ptr = ctx.r4.u32;
+  const uint32_t cnt_ptr = ctx.r5.u32;
+  const uint32_t end_off = REX_LOAD_U32(bs + 20);
+  const uint32_t cur_off = REX_LOAD_U32(bs + 24);
+  const int32_t rem = static_cast<int32_t>(end_off - cur_off);
+  if (rem < 8) {
+    __imp__sub_8282E250(ctx, base);
+    return;
+  }
+  uint64_t bitbuf = REX_LOAD_U64(buf_ptr);
+  uint64_t bitcnt = REX_LOAD_U64(cnt_ptr);
+  uint64_t raw;
+  std::memcpy(&raw, base + cur_off, sizeof(raw));
+  const uint64_t six = __builtin_bswap64(raw) >> 16;
+  bitbuf = (bitbuf << 48) | six;
+  bitcnt += 48;
+  REX_STORE_U64(buf_ptr, bitbuf);
+  REX_STORE_U64(cnt_ptr, bitcnt);
+  REX_STORE_U32(bs + 24, cur_off + 6u);
+  REX_STORE_U32(bs + 28, REX_LOAD_U32(bs + 28) + 6u);
+}
+
+// 6. sub_82838808: HD-Photo/JPEG-XR 2D lifting transform (#2 multi-enemy
+//    hotspot, 553 hits across all 4 worker threads; straight-line ARM64 NEON).
+#include "wtno_hdphoto_neon.inc"
+
+
