@@ -1566,4 +1566,10 @@ extern "C" REX_FUNC(sub_8282E250) {
 //    hotspot, 553 hits across all 4 worker threads; straight-line ARM64 NEON).
 #include "wtno_hdphoto_neon.inc"
 
+// 7. sub_82832668: HD-Photo/JPEG-XR VLC bitstream decoder (#1 multi-enemy
+//    hotspot in v0.6.3: 582.4 hits across all 4 worker threads; register-resident
+//    with all 31 sub_8282E250 refills inlined).
+#include "wtno_hdphoto_vlc.inc"
+
+
 
