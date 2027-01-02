@@ -88,7 +88,7 @@ bool WriteContainerLocked(uint64_t hash, const CachedContainer& entry) {
 }
 
 void RecordContainer(uint8_t* base, uint32_t address, const char* stage, bool missing) {
-  if (!address) return;
+  if (!address || !REXCVAR_GET(wtno_shader_dump)) return;
   const uint32_t flags = REX_LOAD_U32(address);
   const uint32_t virtual_size = REX_LOAD_U32(address + 4);
   const uint32_t physical_size = REX_LOAD_U32(address + 8);

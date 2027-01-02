@@ -2650,6 +2650,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   // next to the NRO on the async SD writer thread (deduplicated and capped so gameplay FPS is unaffected).
   template <class FormatLine>
   void LogMissingRender(uint64_t key, FormatLine format_line) {
+    if (!telemetry_) return;
     if (missing_render_seen_.size() >= 256 || !missing_render_seen_.insert(key).second) return;
     std::string line = format_line();
     REXLOG_WARN("[missing] {}", line);

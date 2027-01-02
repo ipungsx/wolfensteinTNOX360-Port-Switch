@@ -20,10 +20,13 @@
 #include <mutex>
 #include <unordered_map>
 
+#include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/memory/utils.h>
 #include <rex/system/xmemory.h>
+
+REXCVAR_DECLARE(bool, wtno_shader_dump);
 
 // xxHash reads with memcpy under GCC's strict aliasing (see shaders/ds_shader_library.cpp).
 #undef XXH_FORCE_MEMORY_ACCESS
@@ -515,17 +518,19 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
                     microcodigo.size(), fisica, mismo_largo,
                     mismo_largo ? fmt::format(", nearest n{} with {} words differing", cercano, mejor) : std::string());
       }
-      static uint32_t volcadas = 0;
-      if (volcadas < 256) {
-        ++volcadas;
-        std::error_code ec;
-        const auto carpeta = rex::filesystem::GetExecutableFolder() / "shaders_desconocidos";
-        std::filesystem::create_directories(carpeta, ec);
-        const auto nombre = fmt::format("{}_{:016x}_{}w_{:08x}_n{}_{}.bin", vertices ? "vs" : "ps", huella,
-                                        microcodigo.size(), fisica, cercano, mejor == SIZE_MAX ? 0 : mejor);
-        if (FILE* f = std::fopen((carpeta / nombre).string().c_str(), "wb")) {
-          std::fwrite(microcodigo.data(), 4, microcodigo.size(), f);
-          std::fclose(f);
+      if (REXCVAR_GET(wtno_shader_dump)) {
+        static uint32_t volcadas = 0;
+        if (volcadas < 256) {
+          ++volcadas;
+          std::error_code ec;
+          const auto carpeta = rex::filesystem::GetExecutableFolder() / "shaders_desconocidos";
+          std::filesystem::create_directories(carpeta, ec);
+          const auto nombre = fmt::format("{}_{:016x}_{}w_{:08x}_n{}_{}.bin", vertices ? "vs" : "ps", huella,
+                                          microcodigo.size(), fisica, cercano, mejor == SIZE_MAX ? 0 : mejor);
+          if (FILE* f = std::fopen((carpeta / nombre).string().c_str(), "wb")) {
+            std::fwrite(microcodigo.data(), 4, microcodigo.size(), f);
+            std::fclose(f);
+          }
         }
       }
     }

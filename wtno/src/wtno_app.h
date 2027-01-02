@@ -15,13 +15,20 @@
 #include <rex/rex_app.h>
 #include <rex/runtime.h>
 #include <rex/system.h>
+#include <rex/system/util/xdbf_utils.h>
 #include <rex/ui/overlay/achievement_notification.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
+
+#include <fmt/format.h>
 
 #include "wtno_cpu.h"
 #include "wtno_disco.h"
@@ -120,6 +127,7 @@ class WtnoApp : public rex::ReXApp {
     wtno::disco::Instalar();
     wtno::cpu::Configurar();
     wtno::menu::Instalar();
+    EscribirNombresLogros();
 #if defined(__SWITCH__)
     if (const int32_t mhz = REXCVAR_GET(wtno_gpu_portatil_mhz); mhz > 0) {
       RexSwitchApmPedirGpuMhz(mhz);
@@ -134,6 +142,118 @@ class WtnoApp : public rex::ReXApp {
   }
 
  private:
+  static std::string TomlString(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out.push_back('"');
+    for (unsigned char ch : s) {
+      switch (ch) {
+        case '\\': out += "\\\\"; break;
+        case '"': out += "\\\""; break;
+        case '\b': out += "\\b"; break;
+        case '\t': out += "\\t"; break;
+        case '\n': out += "\\n"; break;
+        case '\f': out += "\\f"; break;
+        case '\r': out += "\\r"; break;
+        default:
+          if (ch < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04X", unsigned(ch));
+            out += buf;
+          } else {
+            out.push_back(char(ch));
+          }
+          break;
+      }
+    }
+    out.push_back('"');
+    return out;
+  }
+
+  // Writes <user_data_root>/achievements/names.toml from default.xex's XDBF on each start (only when changed),
+  // with every achievement's id, gamerscore, flags, and localized strings so front-ends like PortZone can list them.
+  void EscribirNombresLogros() {
+    if (!runtime() || !runtime()->kernel_state()) return;
+    auto* ks = runtime()->kernel_state();
+    const auto& user_root = user_data_root();
+    if (user_root.empty()) return;
+    const rex::system::util::XdbfGameData db = ks->title_xdbf();
+    if (!db.is_valid()) return;
+    const auto entries = db.GetAchievements();
+    if (entries.empty()) return;
+
+    struct Lang {
+      rex::system::XLanguage id;
+      const char* key;
+    };
+    static constexpr Lang kLangs[] = {
+        {rex::system::XLanguage::kEnglish, "english"},
+        {rex::system::XLanguage::kJapanese, "japanese"},
+        {rex::system::XLanguage::kGerman, "german"},
+        {rex::system::XLanguage::kFrench, "french"},
+        {rex::system::XLanguage::kSpanish, "spanish"},
+        {rex::system::XLanguage::kItalian, "italian"},
+        {rex::system::XLanguage::kKorean, "korean"},
+        {rex::system::XLanguage::kTChinese, "tchinese"},
+        {rex::system::XLanguage::kPortuguese, "portuguese"},
+        {rex::system::XLanguage::kSChinese, "schinese"},
+        {rex::system::XLanguage::kPolish, "polish"},
+        {rex::system::XLanguage::kRussian, "russian"},
+    };
+
+    std::ostringstream text;
+    text << "# The game's achievements, written from default.xex at each start.\n\n";
+    text << "title_id = " << TomlString(fmt::format("{:08X}", ks->title_id())) << "\n";
+    for (const auto& e : entries) {
+      text << "\n[[achievements]]\n";
+      text << "id = " << uint16_t(e.id) << "\n";
+      text << "gamerscore = " << uint16_t(e.gamerscore) << "\n";
+      text << "flags = " << uint32_t(e.flags) << "\n";
+      bool any_lang = false;
+      for (const Lang& l : kLangs) {
+        if (db.title(l.id).empty()) continue;
+        any_lang = true;
+        text << "label_" << l.key << " = " << TomlString(db.GetStringTableEntry(l.id, uint16_t(e.label_id))) << "\n";
+        text << "description_" << l.key << " = "
+             << TomlString(db.GetStringTableEntry(l.id, uint16_t(e.description_id))) << "\n";
+        text << "locked_" << l.key << " = "
+             << TomlString(db.GetStringTableEntry(l.id, uint16_t(e.unachieved_id))) << "\n";
+      }
+      if (!any_lang) {
+        const auto def = db.default_language();
+        text << "label_english = " << TomlString(db.GetStringTableEntry(def, uint16_t(e.label_id))) << "\n";
+        text << "description_english = " << TomlString(db.GetStringTableEntry(def, uint16_t(e.description_id)))
+             << "\n";
+        text << "locked_english = " << TomlString(db.GetStringTableEntry(def, uint16_t(e.unachieved_id))) << "\n";
+      }
+    }
+
+    const std::string content = text.str();
+    const std::filesystem::path path = user_root / "achievements" / "names.toml";
+    {
+      std::ifstream in(path, std::ios::binary);
+      std::ostringstream old;
+      if (in) old << in.rdbuf();
+      if (in && old.str() == content) return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::filesystem::path tmp = path;
+    tmp += ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+      out << content;
+      if (!out.good()) {
+        REXLOG_WARN("wtno: could not write {}", tmp.string());
+        return;
+      }
+    }
+    std::filesystem::remove(path, ec);
+    std::filesystem::rename(tmp, path, ec);
+    REXLOG_INFO("wtno: {} achievements written to {}{}", entries.size(), path.string(),
+                ec ? " (rename failed: " + ec.message() + ")" : "");
+  }
+
   static void DefaultFlag(const char* name, const char* value) {
     if (!rex::cvar::GetFlagInfo(name) || rex::cvar::GetFlagSource(name) != rex::cvar::Source::kDefault) return;
     rex::cvar::SetFlagByName(name, value);
