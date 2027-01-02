@@ -514,59 +514,100 @@ extern "C" REX_FUNC(sub_82762818) {
 
 #if defined(__aarch64__)
   const uint32x4_t vmask = vld1q_u32(mask_w);
-  for (uint32_t i = 0; i < rounded8; i += 4u) {
-    const float w[4] = {
-        static_cast<float>(base[wA_ptr + i + 0u]) * static_cast<float>(base[wB_ptr + i + 0u]) * w_mul,
-        static_cast<float>(base[wA_ptr + i + 1u]) * static_cast<float>(base[wB_ptr + i + 1u]) * w_mul,
-        static_cast<float>(base[wA_ptr + i + 2u]) * static_cast<float>(base[wB_ptr + i + 2u]) * w_mul,
-        static_cast<float>(base[wA_ptr + i + 3u]) * static_cast<float>(base[wB_ptr + i + 3u]) * w_mul,
-    };
+  const float32x4_t vone = vdupq_n_f32(1.0f);
+  const float32x4_t vwmul = vdupq_n_f32(w_mul);
+  const uint32x4_t vsign = vdupq_n_u32(0x80000000u);
 
-    float32x4_t qblend[4];
-    float len2[4];
-    for (int j = 0; j < 4; ++j) {
-      const uint32_t off = (i + j) << 4;
-      const float32x4_t qa = WtnoLoadBeF32x4(base + qa_ptr + off);
-      const float32x4_t qb = WtnoLoadBeF32x4(base + qb_ptr + off);
-      const float ax = vgetq_lane_f32(qa, 0), ay = vgetq_lane_f32(qa, 1);
-      const float az = vgetq_lane_f32(qa, 2), aw = vgetq_lane_f32(qa, 3);
-      const float bx = vgetq_lane_f32(qb, 0), by = vgetq_lane_f32(qb, 1);
-      const float bz = vgetq_lane_f32(qb, 2), bw = vgetq_lane_f32(qb, 3);
-      const float32x4_t p = {
-          ax * bw + aw * bx + az * by - ay * bz,
-          ay * bw + aw * by + ax * bz - az * bx,
-          az * bw + aw * bz + ay * bx - ax * by,
-          aw * bw - ax * bx - ay * by - az * bz,
-      };
-      const float dot = vaddvq_f32(vmulq_f32(qa, p));
-      const float wj = w[j];
-      const float ws = (dot < 0.0f) ? -wj : wj;
-      const float32x4_t q = vfmaq_n_f32(vmulq_n_f32(qa, 1.0f - wj), p, ws);
-      qblend[j] = q;
-      len2[j] = vaddvq_f32(vmulq_f32(q, q));
+  for (uint32_t i = 0; i < rounded8; i += 4u) {
+    const uint32_t off0 = i << 4;
+    if (i + 8u < rounded8) {
+      const uint32_t pfo = (i + 8u) << 4;
+      __builtin_prefetch(base + qa_ptr + pfo, 0, 0);
+      __builtin_prefetch(base + qb_ptr + pfo, 0, 0);
+      __builtin_prefetch(base + sa_ptr + pfo, 0, 0);
+      __builtin_prefetch(base + sb_ptr + pfo, 0, 0);
+      __builtin_prefetch(base + ta_ptr + pfo, 0, 0);
+      __builtin_prefetch(base + tb_ptr + pfo, 0, 0);
     }
 
-    const float32x4_t vlen2 = vld1q_f32(len2);
-    float32x4_t rsq = vrsqrteq_f32(vlen2);
-    rsq = vmulq_f32(rsq, vrsqrtsq_f32(vmulq_f32(vlen2, rsq), rsq));
-    float inv_len[4];
-    vst1q_f32(inv_len, rsq);
+    // Load 4 uint8 weights from wA and wB directly into float32x4_t.
+    const uint32x4_t wa_u32 = {
+        base[wA_ptr + i + 0u], base[wA_ptr + i + 1u],
+        base[wA_ptr + i + 2u], base[wA_ptr + i + 3u],
+    };
+    const uint32x4_t wb_u32 = {
+        base[wB_ptr + i + 0u], base[wB_ptr + i + 1u],
+        base[wB_ptr + i + 2u], base[wB_ptr + i + 3u],
+    };
+    const float32x4_t vw = vmulq_f32(
+        vmulq_f32(vcvtq_f32_u32(wa_u32), vcvtq_f32_u32(wb_u32)), vwmul);
 
+    // Hardware deinterleaving load of 4 quaternions -> SOA (x, y, z, w).
+    const uint32x4x4_t qa_raw = vld4q_u32(reinterpret_cast<const uint32_t*>(base + qa_ptr + off0));
+    const uint32x4x4_t qb_raw = vld4q_u32(reinterpret_cast<const uint32_t*>(base + qb_ptr + off0));
+    const float32x4_t ax = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qa_raw.val[0])));
+    const float32x4_t ay = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qa_raw.val[1])));
+    const float32x4_t az = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qa_raw.val[2])));
+    const float32x4_t aw = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qa_raw.val[3])));
+    const float32x4_t bx = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qb_raw.val[0])));
+    const float32x4_t by = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qb_raw.val[1])));
+    const float32x4_t bz = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qb_raw.val[2])));
+    const float32x4_t bw = vreinterpretq_f32_u8(vrev32q_u8(vreinterpretq_u8_u32(qb_raw.val[3])));
+
+    // 4-wide SOA quaternion multiply: p = qa * qb
+    const float32x4_t px = vfmsq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(ax, bw), aw, bx), az, by), ay, bz);
+    const float32x4_t py = vfmsq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(ay, bw), aw, by), ax, bz), az, bx);
+    const float32x4_t pz = vfmsq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(az, bw), aw, bz), ay, bx), ax, by);
+    const float32x4_t pw = vfmsq_f32(vfmsq_f32(vfmsq_f32(vmulq_f32(aw, bw), ax, bx), ay, by), az, bz);
+
+    // 4-wide shortest-path nlerp + rsqrt normalize
+    const float32x4_t dot = vfmaq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(ax, px), ay, py), az, pz), aw, pw);
+    const float32x4_t vws = vreinterpretq_f32_u32(
+        veorq_u32(vreinterpretq_u32_f32(vw), vandq_u32(vreinterpretq_u32_f32(dot), vsign)));
+    const float32x4_t vom = vsubq_f32(vone, vw);
+
+    const float32x4_t qx = vfmaq_f32(vmulq_f32(vom, ax), vws, px);
+    const float32x4_t qy = vfmaq_f32(vmulq_f32(vom, ay), vws, py);
+    const float32x4_t qz = vfmaq_f32(vmulq_f32(vom, az), vws, pz);
+    const float32x4_t qw = vfmaq_f32(vmulq_f32(vom, aw), vws, pw);
+
+    const float32x4_t len2 = vfmaq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(qx, qx), qy, qy), qz, qz), qw, qw);
+    float32x4_t rsq = vrsqrteq_f32(len2);
+    rsq = vmulq_f32(rsq, vrsqrtsq_f32(vmulq_f32(len2, rsq), rsq));
+
+    const uint32x4x4_t qout_raw = {{
+        vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_f32(vmulq_f32(qx, rsq)))),
+        vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_f32(vmulq_f32(qy, rsq)))),
+        vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_f32(vmulq_f32(qz, rsq)))),
+        vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_f32(vmulq_f32(qw, rsq)))),
+    }};
+    vst4q_u32(reinterpret_cast<uint32_t*>(base + qout_ptr + off0), qout_raw);
+
+    // Scale & translation (4 joints, using register lanes directly)
     for (int j = 0; j < 4; ++j) {
-      const uint32_t off = (i + j) << 4;
-      const float wj = w[j];
-      WtnoStoreBeF32x4(base + qout_ptr + off, vmulq_n_f32(qblend[j], inv_len[j]));
-
+      const uint32_t off = off0 + (static_cast<uint32_t>(j) << 4);
       const float32x4_t sa = WtnoLoadBeF32x4(base + sa_ptr + off);
       const float32x4_t sb = vreinterpretq_f32_u32(
           vandq_u32(vreinterpretq_u32_f32(WtnoLoadBeF32x4(base + sb_ptr + off)), vmask));
       const float32x4_t sdiff = vfmsq_f32(sa, sa, sb);
-      const float32x4_t sout = vfmsq_n_f32(sa, sdiff, wj);
-      WtnoStoreBeF32x4(base + sout_ptr + off, sout);
-
       const float32x4_t ta = WtnoLoadBeF32x4(base + ta_ptr + off);
       const float32x4_t tb = WtnoLoadBeF32x4(base + tb_ptr + off);
-      WtnoStoreBeF32x4(base + tout_ptr + off, vfmaq_n_f32(ta, tb, wj));
+      float32x4_t sout, tout;
+      if (j == 0) {
+        sout = vfmsq_laneq_f32(sa, sdiff, vw, 0);
+        tout = vfmaq_laneq_f32(ta, tb, vw, 0);
+      } else if (j == 1) {
+        sout = vfmsq_laneq_f32(sa, sdiff, vw, 1);
+        tout = vfmaq_laneq_f32(ta, tb, vw, 1);
+      } else if (j == 2) {
+        sout = vfmsq_laneq_f32(sa, sdiff, vw, 2);
+        tout = vfmaq_laneq_f32(ta, tb, vw, 2);
+      } else {
+        sout = vfmsq_laneq_f32(sa, sdiff, vw, 3);
+        tout = vfmaq_laneq_f32(ta, tb, vw, 3);
+      }
+      WtnoStoreBeF32x4(base + sout_ptr + off, sout);
+      WtnoStoreBeF32x4(base + tout_ptr + off, tout);
     }
   }
 #else

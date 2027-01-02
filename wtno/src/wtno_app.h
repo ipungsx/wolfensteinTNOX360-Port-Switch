@@ -92,7 +92,7 @@ class WtnoApp : public rex::ReXApp {
     // Pipeline GPU earlier on 160-230 draw frames (cuts 5-10 ms/frame GPU idle gap).
     // Keep confianza=1 so dynamic UI/Scaleform vertex buffers never bind stale data across menu frames.
     DefaultFlag("nfsmw_dk_envio_parcial", "80");
-    DefaultFlag("nfsmw_dk_geometria_confianza", "2");
+    DefaultFlag("nfsmw_dk_geometria_confianza", "1");
     DefaultFlag("audio_switch_tramas_en_cola", "16");
 #else
     DefaultFlag("gpu_plugin", "xenos");
