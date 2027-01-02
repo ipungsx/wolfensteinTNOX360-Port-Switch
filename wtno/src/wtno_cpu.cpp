@@ -27,6 +27,35 @@ REXCVAR_DEFINE_BOOL(wtno_msr_cerrojo_global, false, "WTNO",
 
 namespace wtno::cpu {
 
+#if defined(__SWITCH__)
+namespace {
+
+void DesactivarGrabacionVideo() {
+  if (appletGetAppletType() != AppletType_Application || hosversionBefore(3, 0, 0)) return;
+  bool supported = false;
+  if (R_FAILED(appletIsGamePlayRecordingSupported(&supported)) || !supported) {
+    REXLOG_INFO("[cpu] gameplay video recording: already disabled by host title");
+    return;
+  }
+  Service* funcs = appletGetServiceSession_Functions();
+  if (!funcs || !serviceIsActive(funcs)) return;
+  // IApplicationFunctions::SetGamePlayRecordingState (cmd 67): 0 = disable/pause.
+  // libnx's appletSetGamePlayRecordingState() guards on g_appletRecordingInitialized, which is
+  // only set by appletInitializeGamePlayRecording() (Manual mode, allocates 96 MiB). Under title
+  // takeover with an Automatic-capture donor title, recording is already active in am/grc without
+  // libnx knowing, so dispatch cmd 67 directly to stop background NVENC recording.
+  const u32 state = 0;
+  const Result rc = serviceDispatchIn(funcs, 67, state);
+  if (R_SUCCEEDED(rc)) {
+    REXLOG_INFO("[cpu] gameplay video recording disabled (SetGamePlayRecordingState=0)");
+  } else {
+    REXLOG_WARN("[cpu] SetGamePlayRecordingState(0) returned 0x{:08X}", rc);
+  }
+}
+
+}  // namespace
+#endif
+
 void Configurar() {
 #if !WTNO_DEPURACION
   if (REXCVAR_GET(switch_atajos_depuracion)) {
@@ -36,6 +65,9 @@ void Configurar() {
 #endif
   ppc_msr_cerrojo_global_() = REXCVAR_GET(wtno_msr_cerrojo_global);
   REXLOG_INFO("[cpu] mtmsrd regions: {}", ppc_msr_cerrojo_global_() ? "global mutex (codegen)" : "per thread");
+#if defined(__SWITCH__)
+  DesactivarGrabacionVideo();
+#endif
 }
 
 void InformarSistema() {
