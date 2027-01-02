@@ -87,6 +87,9 @@ REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);    // sdk/src/x360/deko/tex
 REXCVAR_DECLARE(bool, nfsmw_dk_compilar_en_fondo);      // sdk/src/x360/deko/dibujos.cpp
 REXCVAR_DECLARE(int32_t, audio_switch_tramas_en_cola);  // sdk/src/audio/switch/switch_audio_system.cpp
 REXCVAR_DECLARE(double, input_vibracion_fuerza);        // sdk/src/input/switch/switch_input_driver.cpp
+REXCVAR_DECLARE(int32_t, input_gyro_modo);               // sdk/src/input/switch/switch_input_driver.cpp
+REXCVAR_DECLARE(double, input_gyro_sens);
+REXCVAR_DECLARE(bool, input_gyro_invertir_y);
 REXCVAR_DECLARE(bool, switch_contador_fps);             // sdk/src/input/switch/switch_input_driver.cpp
 REXCVAR_DECLARE(bool, switch_volcado_pedido);           // sdk/src/input/switch/switch_input_driver.cpp
 REXCVAR_DECLARE(bool, switch_captura_pedida);           // sdk/src/input/switch/switch_input_driver.cpp
@@ -361,6 +364,20 @@ std::vector<Fila>& Filas() {
                  [](size_t i) { rex::cvar::SetFlagByName("audio_switch_tramas_en_cola", std::array{"10", "16", "22"}[i]); },
                  true, false});
 
+    f.push_back({"GYRO AIM", "input_gyro_modo", {"OFF", "ALWAYS", "ONLY WHILE ZL"}, {"0", "1", "2"},
+                 [] { return size_t(std::clamp(REXCVAR_GET(input_gyro_modo), 0, 2)); },
+                 [](size_t i) { REXCVAR_SET(input_gyro_modo, int32_t(i)); }, false, false});
+    f.push_back({"GYRO SENSITIVITY", "input_gyro_sens", {"25%", "50%", "75%", "100%", "150%", "200%", "300%"},
+                 {"0.25", "0.5", "0.75", "1.0", "1.5", "2.0", "3.0"},
+                 [] { return Cercano({0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0}, REXCVAR_GET(input_gyro_sens)); },
+                 [](size_t i) {
+                   static constexpr double kSens[] = {0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
+                   REXCVAR_SET(input_gyro_sens, kSens[i]);
+                 },
+                 false, false});
+    f.push_back({"GYRO INVERT Y", "input_gyro_invertir_y", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(input_gyro_invertir_y)); },
+                 [](size_t i) { REXCVAR_SET(input_gyro_invertir_y, i == 1); }, false, false});
     f.push_back({"VIBRATION", "input_vibracion_fuerza", {"OFF", "25%", "50%", "75%", "100%"},
                  {"0.0", "0.25", "0.5", "0.75", "1.0"},
                  [] { return Cercano({0, 0.25, 0.5, 0.75, 1.0}, REXCVAR_GET(input_vibracion_fuerza)); },
