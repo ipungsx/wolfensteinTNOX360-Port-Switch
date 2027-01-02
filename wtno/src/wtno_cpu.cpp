@@ -1581,4 +1581,10 @@ extern "C" REX_FUNC(sub_8282E250) {
 //       sub_82762818 (skeletal keyframe decode, lerp, quat nlerp, additive blend).
 #include "wtno_anim_neon.inc"
 
+// ============================================================================
+// v0.6.8 Wide-Area MegaTexture VT Feedback Scanner (from v0.6.7 profile)
+// ============================================================================
+// 14. sub_828120E8: 417.1 hits (22.0/win), #1 unhooked hotspot in v0.6.7.
+#include "wtno_vt_feedback.inc"
+
 
