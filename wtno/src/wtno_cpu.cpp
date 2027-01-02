@@ -1571,5 +1571,9 @@ extern "C" REX_FUNC(sub_8282E250) {
 //    with all 31 sub_8282E250 refills inlined).
 #include "wtno_hdphoto_vlc.inc"
 
-
-
+// ============================================================================
+// v0.6.5 Multi-Enemy Combat Skeletal Animation Cluster (from v0.6.4 profile)
+// ============================================================================
+// 8-12. sub_82760E78, sub_82760F98, sub_82761180, sub_82761AB0, sub_82761570
+//       (~4,488 hits = >75% of all 4 worker threads in intense multi-enemy combat).
+#include "wtno_anim_neon.inc"
