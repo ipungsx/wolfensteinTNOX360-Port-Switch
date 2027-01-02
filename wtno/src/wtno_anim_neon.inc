@@ -251,6 +251,10 @@ extern "C" REX_FUNC(sub_82761AB0) {
 #if defined(__aarch64__)
   const uint32x4_t vmask = vld1q_u32(mask_w);
   for (uint32_t i = 0; i < rounded; ++i) {
+    if (i + 4u < rounded) {
+      __builtin_prefetch(base + key_base + o0[i + 4u], 0, 0);
+      __builtin_prefetch(base + key_base + o1[i + 4u], 0, 0);
+    }
     const float t0 = static_cast<float>(f0[i]);
     const float t1 = static_cast<float>(f1[i]);
     const float t = (cur_time - t0) / (t1 - t0);
@@ -341,6 +345,12 @@ extern "C" REX_FUNC(sub_82761570) {
   };
 
   for (uint32_t i = 0; i < rounded; i += 4u) {
+    if (i + 4u < rounded) {
+      __builtin_prefetch(base + key_base + o0[i + 4u], 0, 0);
+      __builtin_prefetch(base + key_base + o1[i + 4u], 0, 0);
+      __builtin_prefetch(base + key_base + o0[i + 6u], 0, 0);
+      __builtin_prefetch(base + key_base + o1[i + 6u], 0, 0);
+    }
     const float32x4_t vf0 = {
         static_cast<float>(f0[i + 0u]), static_cast<float>(f0[i + 1u]),
         static_cast<float>(f0[i + 2u]), static_cast<float>(f0[i + 3u]),
@@ -459,3 +469,144 @@ extern "C" REX_FUNC(sub_82761570) {
   }
 #endif
 }
+
+// 13. sub_82762818: Skeletal additive joint pose blend (#1 unhooked hotspot in
+//     v0.6.5: 395.3 hits across all 4 worker threads).
+//     Processes ((count - 1) >> 3) + 1 blocks of 8 joints:
+//       w = weightA[i] * weightB[i] * (global_weight * scale * scale)
+//       Q_out = normalize((1 - w) * Qa +/- w * (Qa * Qb))
+//       S_out = Sa - w * (Sa - Sa * (Sb & v63))
+//       T_out = Ta + w * Tb
+REX_EXTERN(__imp__sub_82762818);
+extern "C" REX_FUNC(sub_82762818) {
+  const uint32_t count = ctx.r3.u32;
+  if (count == 0u) {
+    return;
+  }
+  const uint32_t rounded8 = (((count - 1u) >> 3) + 1u) * 8u;
+  const uint32_t wA_ptr = ctx.r5.u32;
+  const uint32_t qa_ptr = ctx.r6.u32 & ~0xFu;
+  const uint32_t sa_ptr = ctx.r7.u32 & ~0xFu;
+  const uint32_t ta_ptr = ctx.r8.u32 & ~0xFu;
+  const uint32_t flags_in = ctx.r9.u32;
+  const uint32_t qb_ptr = ctx.r10.u32 & ~0xFu;
+
+  const uint32_t sb_ptr = REX_LOAD_U32(ctx.r1.u32 + 84u) & ~0xFu;
+  const uint32_t tb_ptr = REX_LOAD_U32(ctx.r1.u32 + 92u) & ~0xFu;
+  const uint32_t wB_ptr = REX_LOAD_U32(ctx.r1.u32 + 100u);
+  const uint32_t qout_ptr = REX_LOAD_U32(ctx.r1.u32 + 108u) & ~0xFu;
+  const uint32_t sout_ptr = REX_LOAD_U32(ctx.r1.u32 + 116u) & ~0xFu;
+  const uint32_t tout_ptr = REX_LOAD_U32(ctx.r1.u32 + 124u) & ~0xFu;
+  const uint32_t flags_out = REX_LOAD_U32(ctx.r1.u32 + 132u);
+
+  const float global_w = static_cast<float>(ctx.f1.f64);
+  const float scale = LoadBeF32(base, 0x8208FB70u + 16u);
+  const float w_mul = global_w * scale * scale;
+
+  if (flags_out != flags_in) {
+    std::memmove(base + (flags_out & ~3u), base + (flags_in & ~3u), rounded8);
+  }
+
+  uint32_t mask_w[4];
+  for (int k = 0; k < 4; ++k) {
+    mask_w[k] = REX_LOAD_U32(0x8208FA10u + k * 4u);
+  }
+
+#if defined(__aarch64__)
+  const uint32x4_t vmask = vld1q_u32(mask_w);
+  for (uint32_t i = 0; i < rounded8; i += 4u) {
+    const float w[4] = {
+        static_cast<float>(base[wA_ptr + i + 0u]) * static_cast<float>(base[wB_ptr + i + 0u]) * w_mul,
+        static_cast<float>(base[wA_ptr + i + 1u]) * static_cast<float>(base[wB_ptr + i + 1u]) * w_mul,
+        static_cast<float>(base[wA_ptr + i + 2u]) * static_cast<float>(base[wB_ptr + i + 2u]) * w_mul,
+        static_cast<float>(base[wA_ptr + i + 3u]) * static_cast<float>(base[wB_ptr + i + 3u]) * w_mul,
+    };
+
+    float32x4_t qblend[4];
+    float len2[4];
+    for (int j = 0; j < 4; ++j) {
+      const uint32_t off = (i + j) << 4;
+      const float32x4_t qa = WtnoLoadBeF32x4(base + qa_ptr + off);
+      const float32x4_t qb = WtnoLoadBeF32x4(base + qb_ptr + off);
+      const float ax = vgetq_lane_f32(qa, 0), ay = vgetq_lane_f32(qa, 1);
+      const float az = vgetq_lane_f32(qa, 2), aw = vgetq_lane_f32(qa, 3);
+      const float bx = vgetq_lane_f32(qb, 0), by = vgetq_lane_f32(qb, 1);
+      const float bz = vgetq_lane_f32(qb, 2), bw = vgetq_lane_f32(qb, 3);
+      const float32x4_t p = {
+          ax * bw + aw * bx + az * by - ay * bz,
+          ay * bw + aw * by + ax * bz - az * bx,
+          az * bw + aw * bz + ay * bx - ax * by,
+          aw * bw - ax * bx - ay * by - az * bz,
+      };
+      const float dot = vaddvq_f32(vmulq_f32(qa, p));
+      const float wj = w[j];
+      const float ws = (dot < 0.0f) ? -wj : wj;
+      const float32x4_t q = vfmaq_n_f32(vmulq_n_f32(qa, 1.0f - wj), p, ws);
+      qblend[j] = q;
+      len2[j] = vaddvq_f32(vmulq_f32(q, q));
+    }
+
+    const float32x4_t vlen2 = vld1q_f32(len2);
+    float32x4_t rsq = vrsqrteq_f32(vlen2);
+    rsq = vmulq_f32(rsq, vrsqrtsq_f32(vmulq_f32(vlen2, rsq), rsq));
+    float inv_len[4];
+    vst1q_f32(inv_len, rsq);
+
+    for (int j = 0; j < 4; ++j) {
+      const uint32_t off = (i + j) << 4;
+      const float wj = w[j];
+      WtnoStoreBeF32x4(base + qout_ptr + off, vmulq_n_f32(qblend[j], inv_len[j]));
+
+      const float32x4_t sa = WtnoLoadBeF32x4(base + sa_ptr + off);
+      const float32x4_t sb = vreinterpretq_f32_u32(
+          vandq_u32(vreinterpretq_u32_f32(WtnoLoadBeF32x4(base + sb_ptr + off)), vmask));
+      const float32x4_t sdiff = vfmsq_f32(sa, sa, sb);
+      const float32x4_t sout = vfmsq_n_f32(sa, sdiff, wj);
+      WtnoStoreBeF32x4(base + sout_ptr + off, sout);
+
+      const float32x4_t ta = WtnoLoadBeF32x4(base + ta_ptr + off);
+      const float32x4_t tb = WtnoLoadBeF32x4(base + tb_ptr + off);
+      WtnoStoreBeF32x4(base + tout_ptr + off, vfmaq_n_f32(ta, tb, wj));
+    }
+  }
+#else
+  for (uint32_t i = 0; i < rounded8; ++i) {
+    const float wj = static_cast<float>(base[wA_ptr + i]) *
+                     static_cast<float>(base[wB_ptr + i]) * w_mul;
+    const uint32_t off = i << 4;
+    float qa[4], qb[4];
+    for (int k = 0; k < 4; ++k) {
+      qa[k] = LoadBeF32(base, qa_ptr + off + k * 4u);
+      qb[k] = LoadBeF32(base, qb_ptr + off + k * 4u);
+    }
+    const float p[4] = {
+        qa[0] * qb[3] + qa[3] * qb[0] + qa[2] * qb[1] - qa[1] * qb[2],
+        qa[1] * qb[3] + qa[3] * qb[1] + qa[0] * qb[2] - qa[2] * qb[0],
+        qa[2] * qb[3] + qa[3] * qb[2] + qa[1] * qb[0] - qa[0] * qb[1],
+        qa[3] * qb[3] - qa[0] * qb[0] - qa[1] * qb[1] - qa[2] * qb[2],
+    };
+    const float dot = qa[0] * p[0] + qa[1] * p[1] + qa[2] * p[2] + qa[3] * p[3];
+    const float ws = (dot < 0.0f) ? -wj : wj;
+    const float om = 1.0f - wj;
+    float q[4];
+    for (int k = 0; k < 4; ++k) q[k] = om * qa[k] + ws * p[k];
+    const float len2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    const float inv = (len2 > 0.0f) ? (1.0f / std::sqrt(len2)) : 1.0f;
+    for (int k = 0; k < 4; ++k) StoreBeF32(base, qout_ptr + off + k * 4u, q[k] * inv);
+
+    for (int k = 0; k < 4; ++k) {
+      const float sa = LoadBeF32(base, sa_ptr + off + k * 4u);
+      const uint32_t sbu = REX_LOAD_U32(sb_ptr + off + k * 4u) & mask_w[k];
+      float sb;
+      std::memcpy(&sb, &sbu, 4);
+      const float sout = sa - wj * (sa - sa * sb);
+      StoreBeF32(base, sout_ptr + off + k * 4u, sout);
+
+      const float ta = LoadBeF32(base, ta_ptr + off + k * 4u);
+      const float tb = LoadBeF32(base, tb_ptr + off + k * 4u);
+      StoreBeF32(base, tout_ptr + off + k * 4u, ta + wj * tb);
+    }
+  }
+#endif
+}
+

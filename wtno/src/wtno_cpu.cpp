@@ -1487,9 +1487,12 @@ extern "C" REX_FUNC(sub_8265BA18) {
     uint32_t link = REX_LOAD_U32(node + 16);
     while (link != 0) {
       const uint32_t ent = REX_LOAD_U32(link + 0);
+      const uint32_t next_link = REX_LOAD_U32(link + 12);
+      if (next_link != 0) {
+        __builtin_prefetch(base + next_link, 0, 0);
+      }
       if ((REX_LOAD_U32(ent + 8) & 0x80000000u) != 0) {
-        const uint32_t cur_qid = REX_LOAD_U32(counter_addr);
-        if (REX_LOAD_U32(ent + 24) != cur_qid &&
+        if (REX_LOAD_U32(ent + 24) != query_id &&
             (REX_LOAD_U32(ent + 28) & mask) != 0) {
           const float emin0 = LoadBeF32(base, ent + 80);
           const float emin1 = LoadBeF32(base, ent + 84);
@@ -1502,13 +1505,13 @@ extern "C" REX_FUNC(sub_8265BA18) {
             if (count >= max_count) {
               break;
             }
-            REX_STORE_U32(ent + 24, cur_qid);
+            REX_STORE_U32(ent + 24, query_id);
             REX_STORE_U32(out_list + static_cast<uint32_t>(count) * 4u, ent);
             ++count;
           }
         }
       }
-      link = REX_LOAD_U32(link + 12);
+      link = next_link;
     }
 
     if (sp == 0) break;
@@ -1572,8 +1575,10 @@ extern "C" REX_FUNC(sub_8282E250) {
 #include "wtno_hdphoto_vlc.inc"
 
 // ============================================================================
-// v0.6.5 Multi-Enemy Combat Skeletal Animation Cluster (from v0.6.4 profile)
+// v0.6.5-v0.6.6 Multi-Enemy Combat Skeletal Animation Cluster
 // ============================================================================
-// 8-12. sub_82760E78, sub_82760F98, sub_82761180, sub_82761AB0, sub_82761570
-//       (~4,488 hits = >75% of all 4 worker threads in intense multi-enemy combat).
+// 8-13. sub_82760E78, sub_82760F98, sub_82761180, sub_82761AB0, sub_82761570,
+//       sub_82762818 (skeletal keyframe decode, lerp, quat nlerp, additive blend).
 #include "wtno_anim_neon.inc"
+
+
