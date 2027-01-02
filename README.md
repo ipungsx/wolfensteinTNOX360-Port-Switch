@@ -58,17 +58,6 @@ You need your own retail Xbox 360 copy **on all four discs**, a computer with th
 
 If the NRO exits cleanly after a disc swap prompt, launch `wtno-nx.nro` again from the Homebrew Menu to continue automatically on the requested disc.
 
-### Updating to 0.6.1
-
-With the toolchain and generated sources already in place, run these commands from the repository root on `main`:
-
-```sh
-git pull --ff-only
-RECONFIGURE=1 bash wtno/tools/build_linux.sh
-```
-
-Copy `wtno/out/sw/wtno.nro` to `sdmc:/switch/wtno-nx/wtno-nx.nro`. Press **ZL + ZR + Minus** in-game to verify the version and commit shown in the menu header. For bug or performance reports, include the chapter, checkpoint, handheld or docked mode, graphics settings, and relevant logs from `sdmc:/switch/wtno-nx/logs/`.
-
 ## Project layout
 
 - `wtno/src/` - Switch app entry point, `deko3d` command-ring renderer, in-game overlay menu, multi-disc handler, shader library loader, and ARM64 NEON CPU/XAudio2 hooks.
