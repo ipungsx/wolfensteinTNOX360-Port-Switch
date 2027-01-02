@@ -1,0 +1,201 @@
+diff --git a/src/input/switch/switch_input_driver.cpp b/src/input/switch/switch_input_driver.cpp
+index 45d5c29..9644439 100644
+--- a/src/input/switch/switch_input_driver.cpp
++++ b/src/input/switch/switch_input_driver.cpp
+@@ -10,6 +10,8 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <chrono>
++#include <cmath>
+ #include <cstring>
+ #include <string>
+ #include <tuple>
+@@ -65,6 +67,15 @@ REXCVAR_DEFINE_DOUBLE(input_vibracion_fuerza, 1.0, "Input",
+                       "Los valores del juego son para los motores del mando de la Xbox 360, mas suaves que el HD "
+                       "Rumble a la misma amplitud");
+ 
++// Gyro aim (the Joy-Con / Pro Controller / handheld six-axis sensor drives the right stick). Same axes as the other
++// Switch ports: sensor Y and Z turn left/right, sensor X looks up/down.
++REXCVAR_DEFINE_INT32(input_gyro_modo, 1, "Input",
++                     "Gyro aim: 0 = off, 1 = always on, 2 = only while ZL is held (aiming)")
++    .range(0, 2);
++REXCVAR_DEFINE_DOUBLE(input_gyro_sens, 1.0, "Input",
++                      "Gyro sensitivity multiplier (1 = full right stick at 180 deg/s)");
++REXCVAR_DEFINE_BOOL(input_gyro_invertir_y, false, "Input", "Invert the gyro's up/down");
++
+ namespace rex::ui {
+ // rex/ui/overlay/debug_overlay.h (not included here because it pulls in ImGui).
+ bool DebugOverlayAbierto();
+@@ -238,6 +249,17 @@ struct SwitchInputDriver::Slot {
+   uint8_t repeat_index = 0;
+   uint32_t repeat_time = 0;
+ 
++  // Gyro: the six-axis handles for the attached layout, rebuilt when the layout changes.
++  std::array<HidSixAxisSensorHandle, 2> gyro_handles{};
++  int gyro_count = 0;
++  int gyro_use = 0;  // which handle to read (JoyDual: the right Joy-Con)
++  uint32_t gyro_style = 0;
++  bool gyro_have_last = false;
++  uint64_t gyro_last_sample = 0;
++  // The last rate read: kept between polls (the game polls several times per frame; only the first would see fresh samples).
++  double gyro_hold_ax = 0, gyro_hold_ay = 0, gyro_hold_az = 0;
++  int64_t gyro_hold_time_us = 0;
++
+   // Vibration devices are initialized for one controller layout; redone only
+   // when the attached layout changes.
+   HidNpadIdType vibration_npad_id = HidNpadIdType_No1;
+@@ -255,6 +277,138 @@ struct SwitchInputDriver::Slot {
+   uint16_t vibration_right = 0;
+ };
+ 
++namespace {
++
++// (Re)starts the six-axis sensors for the pad's current layout.
++template <class SlotT>
++void GyroPrepare(SlotT& slot) {
++  const uint32_t style = padGetStyleSet(&slot.pad);
++  if (style == slot.gyro_style && slot.gyro_count) {
++    return;
++  }
++  slot.gyro_style = style;
++  slot.gyro_count = 0;
++  slot.gyro_have_last = false;
++  HidNpadIdType id = slot.npad_id;
++  HidNpadStyleTag tag;
++  int count = 1;
++  int use = 0;
++  if (style & HidNpadStyleTag_NpadHandheld) {
++    id = HidNpadIdType_Handheld;
++    tag = HidNpadStyleTag_NpadHandheld;
++  } else if (style & HidNpadStyleTag_NpadFullKey) {
++    tag = HidNpadStyleTag_NpadFullKey;
++  } else if (style & HidNpadStyleTag_NpadJoyDual) {
++    tag = HidNpadStyleTag_NpadJoyDual;
++    count = 2;
++    use = 1;
++  } else if (style & HidNpadStyleTag_NpadJoyLeft) {
++    tag = HidNpadStyleTag_NpadJoyLeft;
++  } else if (style & HidNpadStyleTag_NpadJoyRight) {
++    tag = HidNpadStyleTag_NpadJoyRight;
++  } else {
++    return;
++  }
++  const Result rc_handles = hidGetSixAxisSensorHandles(slot.gyro_handles.data(), count, id, tag);
++  REXLOG_INFO("[gyro] style 0x{:X} npad id {} tag 0x{:X} handles {} -> rc 0x{:X}", style, int(id), uint32_t(tag), count,
++              rc_handles);
++  if (R_FAILED(rc_handles)) {
++    return;
++  }
++  for (int i = 0; i < count; ++i) {
++    const Result rc_start = hidStartSixAxisSensor(slot.gyro_handles[i]);
++    REXLOG_INFO("[gyro] start handle {} -> rc 0x{:X}", i, rc_start);
++  }
++  slot.gyro_count = count;
++  slot.gyro_use = use;
++}
++
++// Adds the gyro to the right stick (rx, ry in XInput units, up = positive).
++template <class SlotT>
++void GyroToStick(SlotT& slot, uint64_t held, int32_t& rx, int32_t& ry) {
++  const int mode = REXCVAR_GET(input_gyro_modo);
++  static bool s_first = true;
++  if (s_first) {
++    s_first = false;
++    REXLOG_INFO("[gyro] GyroToStick first call, mode {}, sens {}", mode, REXCVAR_GET(input_gyro_sens));
++  }
++  if (mode == 0) {
++    slot.gyro_have_last = false;
++    return;
++  }
++  GyroPrepare(slot);
++  if (!slot.gyro_count) {
++    static bool s_warned = false;
++    if (!s_warned) {
++      s_warned = true;
++      REXLOG_INFO("[gyro] no sensor handles (style 0x{:X})", slot.gyro_style);
++    }
++    return;
++  }
++  // All the samples since the last frame; the mean of the fresh ones is the frame's rate.
++  HidSixAxisSensorState states[17];
++  const size_t got = hidGetSixAxisSensorStates(slot.gyro_handles[slot.gyro_use], states, 17);
++  double ax = 0, ay = 0, az = 0;
++  int fresh = 0;
++  uint64_t newest = slot.gyro_last_sample;
++  for (size_t i = 0; i < got; ++i) {
++    const auto& st = states[got - 1 - i];  // oldest first
++    if (slot.gyro_have_last && st.sampling_number <= slot.gyro_last_sample) {
++      continue;
++    }
++    ax += st.angular_velocity.x;
++    ay += st.angular_velocity.y;
++    az += st.angular_velocity.z;
++    ++fresh;
++    newest = std::max<uint64_t>(newest, st.sampling_number);
++  }
++  slot.gyro_last_sample = newest;
++  const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
++                             std::chrono::steady_clock::now().time_since_epoch())
++                             .count();
++  if (!slot.gyro_have_last) {
++    slot.gyro_have_last = true;
++    return;
++  }
++  if (fresh) {
++    slot.gyro_hold_ax = ax / fresh;
++    slot.gyro_hold_ay = ay / fresh;
++    slot.gyro_hold_az = az / fresh;
++    slot.gyro_hold_time_us = now_us;
++  } else if (now_us - slot.gyro_hold_time_us > 60000) {
++    // No sample for 60 ms: the sensor stalled, do not keep turning.
++    slot.gyro_hold_ax = slot.gyro_hold_ay = slot.gyro_hold_az = 0;
++  }
++  if (mode == 2 && !(held & HidNpadButton_ZL)) {
++    return;
++  }
++  ax = slot.gyro_hold_ax;
++  ay = slot.gyro_hold_ay;
++  az = slot.gyro_hold_az;
++  // libnx: 1.0 = 360 deg/s. Sensor Y and Z turn, sensor X looks up/down (tilting forward = look down).
++  const double yaw_dps = -(ay + az) * 360.0;
++  double pitch_dps = ax * 360.0;
++  if (REXCVAR_GET(input_gyro_invertir_y)) {
++    pitch_dps = -pitch_dps;
++  }
++  const double k = REXCVAR_GET(input_gyro_sens) * 32767.0 / 180.0;
++  // The game ignores a small right stick (the XInput dead zone, 8689): start the gyro just outside it so the
++  // slowest movement still turns, and ignore sensor noise below 0.7 deg/s.
++  constexpr double kGameDeadZone = 8689.0;
++  constexpr double kNoiseDps = 0.7;
++  auto convert = [&](double dps) -> int32_t {
++    if (std::fabs(dps) < kNoiseDps) {
++      return 0;
++    }
++    const double mag = std::min(32767.0, kGameDeadZone + std::fabs(dps) * k * (32767.0 - kGameDeadZone) / 32767.0);
++    return int32_t(dps < 0 ? -mag : mag);
++  };
++  rx = std::clamp<int32_t>(rx + convert(yaw_dps), INT16_MIN, INT16_MAX);
++  ry = std::clamp<int32_t>(ry + convert(pitch_dps), INT16_MIN, INT16_MAX);
++}
++
++}  // namespace
++
+ SwitchInputDriver::SwitchInputDriver(rex::ui::Window* window, size_t window_z_order)
+     : InputDriver(window, window_z_order) {}
+ 
+@@ -365,8 +519,12 @@ void SwitchInputDriver::Poll(size_t index) {
+   const HidAnalogStickState right = padGetStickPos(&slot.pad, 1);
+   gamepad.thumb_lx = ClampStickAxis(left.x);
+   gamepad.thumb_ly = ClampStickAxis(left.y);
+-  gamepad.thumb_rx = ClampStickAxis(right.x);
+-  gamepad.thumb_ry = ClampStickAxis(right.y);
++  {
++    int32_t rx = right.x, ry = right.y;
++    GyroToStick(slot, held, rx, ry);
++    gamepad.thumb_rx = ClampStickAxis(rx);
++    gamepad.thumb_ry = ClampStickAxis(ry);
++  }
+   /*
+    * With the debug overlay open, ZL+ZR and the right stick move it (debug_overlay.cpp,
+    * on the UI thread). While ZL and ZR are held, the game sees neither those two
